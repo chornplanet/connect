@@ -709,7 +709,7 @@ automatic translation or language fallback.
 ### Storage and configuration
 
 Set `R2_DATA_BUCKET` in the ignored `.env` or deployment environment to the
-existing private data bucket in the Connect account. `pnpm deploy` validates
+existing private data bucket in the Connect account. `pnpm run deploy` validates
 the name and builds Wrangler's `DRAMA_CONTENT_BUCKET` binding from it.
 `pnpm dev` uses local emulation; tests use an isolated bucket. `R2_DATA_URL`
 and `R2_API_KEY` belong to the existing read gateway and are not used by
@@ -765,7 +765,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI, MCP server, and capability schema are `2.0.0`.
+REST/OpenAPI, MCP server, and capability schema are `2.0.1`.
 
 | REST | MCP |
 | --- | --- |
@@ -808,7 +808,9 @@ return `{ data: { drama_content, meta, publication_tags } }`. `meta` contains
 the actual R2 `object_key`, `etag`, `size_bytes`, and `uploaded_at`, plus
 `write_etag`, `deleted_at`, and `parent_deleted_at`. The Connect `ETag` header
 and `meta.write_etag` combine the R2 ETag and upload revision so the
-precondition changes even when document bytes stay the same.
+precondition changes even when document bytes stay the same. Responses with
+this header set `Cache-Control: no-store, no-transform` to preserve the
+strong validator through the edge.
 
 Send that exact quoted value as REST `If-Match` or MCP `etag` for updates,
 deletes, and restores. Numeric `?version=`, `X-Record-Version`, and D1-assigned
@@ -845,7 +847,7 @@ retired: REST `/search` returns `410`, and MCP no longer advertises it.
 Run `pnpm db:migrate:local` and the checks below. For the authorized R2 cutover,
 check both legacy D1 tables, take a private export and Time Travel bookmark,
 and verify the data gateway excludes the Drama Contents prefix. Deploy
-verified `main` with `pnpm deploy`, which provisions the write coordinator.
+verified `main` with `pnpm run deploy`, which provisions the write coordinator.
 Verify authenticated REST and MCP behavior before applying `0008` with
 `pnpm db:migrate:remote`. Confirm no migrations are pending. The migration
 refuses to drop a nonempty table. If legacy data exists, stop: back up and
@@ -923,6 +925,14 @@ statistics, the change feed, and sync. Storage is isolated per test file.
 Drama Contents tests cover the removal migration, configured bucket, exact
 Unicode read-back, bilingual availability, ETag conflicts, lifecycle, and
 shared REST/MCP operations.
+
+The `2.0.0` release passed TypeScript checks, all 124 tests, the local
+migration and HTTP checks, and the Worker dry-run build. In production on
+2026-12-14, both legacy tables were empty and `0008` removed them after the
+R2 Worker was verified. Both approved language documents for
+`the-day-no-one-sees-us` matched the authorized REST read-back and the
+downloaded R2 bytes. Production OAuth discovery and anonymous rejection
+passed; authenticated MCP tools were exercised locally.
 
 `json/multiverse.people.th.json` is a retained archive of Multiverse character
 metadata. The Worker does not read it.

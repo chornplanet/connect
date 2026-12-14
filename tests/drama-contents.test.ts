@@ -62,6 +62,9 @@ describe("R2 Drama Contents", () => {
       },
     });
     expect(response.headers.get("ETag")).toBe(data.meta.write_etag);
+    const readBack = await api(`${base}/${id}/th`);
+    expect(readBack.headers.get("ETag")).toBe(data.meta.write_etag);
+    expect(readBack.headers.get("Cache-Control")).toBe("no-store, no-transform");
     expect((await api(`${base}/${id}/en`)).status).toBe(404);
     expect((await api(`${base}/en`, jsonBody({ ...en, tags_short: [] }))).status).toBe(400);
     expect(await (await api(`${base}/${id}`)).json()).toMatchObject({
