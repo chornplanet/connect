@@ -12,6 +12,7 @@ const status = z.enum(["draft", "planned", "in-production", "produced", "publish
 const year = z.number().int().min(1).max(9999);
 const month = z.number().int().min(1).max(12);
 const label = z.string().trim().min(1).max(200);
+const roleLabel = label.regex(/\S/, "Role must not be blank");
 const title = z.string().trim().min(1).max(300);
 const prose = z.string().max(20000).refine((text) => text.trim().length > 0, "Text must not be blank");
 const imageNumber = z.number().int().positive();
@@ -49,7 +50,9 @@ const fields = z.strictObject({
   original_news_source: news,
   people_id: z.array(peopleIdSchema).min(1)
     .refine((ids) => new Set(ids).size === ids.length, "Cast entries must be unique")
-    .describe("Ordered, unique People IDs. Each person must be active and have is_drama=true."),
+    .describe("Ordered, unique People IDs. Each person must be active and have is_drama=true. The first is the lead."),
+  lead_character_role: z.strictObject({ th: roleLabel, en: roleLabel })
+    .describe("Thai and English role or occupation of people_id[0] in this story, independent of the Population role."),
   category: label,
   sub_category: label,
   genre: z.array(label),

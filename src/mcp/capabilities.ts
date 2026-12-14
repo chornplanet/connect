@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "1.1.0" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "1.2.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),
@@ -25,7 +25,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
     relationships: {
       ...(!domain || domain === "songs" ? { songs: "people_id references an active People record for the artist." } : {}),
       ...(!domain || domain === "drama" ? {
-        drama: "people_id references ordered, distinct active People with is_drama=true; soundtrack.song_id, when set, references an active Songs record. Lyric cues reference storyboard image numbers.",
+        drama: "people_id references ordered, distinct active People with is_drama=true. people_id[0] is the lead; lead_character_role gives the lead's Thai and English story role independently of Population role. soundtrack.song_id, when set, references an active Songs record. Lyric cues reference storyboard image numbers.",
       } : {}),
     },
     ...(!domain || domain === "drama" ? {
@@ -48,6 +48,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
       ...(!domain || domain === "drama" ? {
         DUPLICATE_DRAMA_TRAILER_ID: "Read the existing record, including deleted records. Do not create a duplicate.",
         INVALID_DRAMA_CAST: "Check each person with get_person. Use only active Drama People IDs.",
+        INVALID_LEAD_CHARACTER_ROLE: "Provide nonblank Thai and English story roles for the first cast member.",
         INVALID_SONG: "Look up the catalog song and confirm it is active.",
         DRAMA_TRAILER_NOT_DELETED: "Read the active trailer rather than retrying restore.",
       } : {}),
