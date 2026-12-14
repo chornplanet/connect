@@ -1,0 +1,28 @@
+{
+  "id": 0,
+  "people_id": "...",
+  "gendercide": "...",
+  "age": "...",
+  "is_web": "...",
+  "is_warrior": "...",
+  "is_multiverse": "...",
+  "role": "...",
+  "is_style": "...",
+  "is_drama": "...",
+  "th_info": {
+    "nickname": "...",
+    "firstname": "...",
+    "gender": "...",
+    "mean": "...",
+    "personality": "...",
+    "motivation": "..."
+  },
+  "en_info": {
+    "nickname": "...",
+    "firstname": "...",
+    "gender": "...",
+    "mean": "...",
+    "personality": "...",
+    "motivation": "..."
+  }
+}

@@ -1,0 +1,68 @@
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { AppContext } from "./types/env";
+import { requireBearer } from "./middleware/auth";
+import { errorPayload, isApiError } from "./lib/errors";
+import { requestId } from "./lib/http";
+import { healthRoutes } from "./routes/health";
+import { peopleRoutes } from "./routes/people";
+import { mcpRoutes } from "./mcp";
+
+const app = new Hono<AppContext>();
+
+app.use("*", async (c, next) => {
+  const id = crypto.randomUUID();
+  c.set("requestId", id);
+  c.header("X-Request-Id", id);
+  c.header("Cache-Control", "no-store");
+  c.header("X-Content-Type-Options", "nosniff");
+  await next();
+});
+
+app.use("/v1/*", requireBearer);
+
+app.route("/health", healthRoutes);
+app.route("/v1/people", peopleRoutes);
+app.route("/", mcpRoutes);
+
+app.notFound((c) =>
+  c.json(errorPayload("NOT_FOUND", "Route not found.", requestId(c)), 404, {
+    "Cache-Control": "no-store",
+  }),
+);
+
+app.onError((error, c) => {
+  if (isApiError(error)) {
+    return c.json(
+      errorPayload(error.code, error.message, requestId(c), error.details),
+      error.status as ContentfulStatusCode,
+      { "Cache-Control": "no-store" },
+    );
+  }
+
+  if (error instanceof HTTPException) {
+    return c.json(
+      errorPayload(
+        error.status === 404 ? "NOT_FOUND" : "REQUEST_ERROR",
+        error.status === 404 ? "Route not found." : "Request failed.",
+        requestId(c),
+      ),
+      error.status,
+      { "Cache-Control": "no-store" },
+    );
+  }
+
+  console.error("Unhandled API error.", {
+    request_id: requestId(c),
+    name: error.name,
+    message: error.message,
+  });
+  return c.json(
+    errorPayload("INTERNAL_ERROR", "The request could not be completed.", requestId(c)),
+    500,
+    { "Cache-Control": "no-store" },
+  );
+});
+
+export default app;
