@@ -1,11 +1,11 @@
 # Chorn Planet Connect
 
-Cloudflare Worker and D1 store for Chorn Planet People, Songs, Drama Trailers, and Drama Contents.
+Cloudflare Worker for Chorn Planet People, Songs, Drama Trailers, and Drama Contents.
 
-D1 is the single source of truth for Connect records. Applications use the versioned
-REST API and AI clients use `/mcp`. Both use the same validation and services.
-People mutations feed cursor-based synchronization; Songs, Drama Trailers, and
-Drama Contents each keep their own atomic audit history.
+D1 is the source of truth for People, Songs, and Drama Trailers. R2 is the source
+of truth for Drama Contents JSON. Applications use REST and AI clients use `/mcp`;
+both use the same validation and services. People mutations feed cursor-based
+synchronization; Songs and Drama Trailers keep their atomic audit history in D1.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ pnpm db:migrate:local
 pnpm dev
 ```
 
-The Worker listens on `http://127.0.0.1:8787` by default. D1 state is stored under
+The Worker listens on `http://127.0.0.1:8787` by default. Local D1 and R2 state is stored under
 `.wrangler/`, which is also ignored. A fresh local database starts empty;
 create people through REST or MCP.
 
@@ -60,7 +60,7 @@ Worker secret/environment binding and are never returned in responses.
 Use Streamable HTTP at `https://connect.chornplanet.com/mcp`. The Worker supports the
 current stateless protocol and `initialize` for older Streamable HTTP clients.
 Each request carries one JSON-RPC message. Applications use the REST API; AI
-integrations use MCP. Both use shared validation and services backed by D1.
+integrations use MCP. Both use shared validation and services.
 
 ### Discover tools and schemas
 
@@ -74,8 +74,8 @@ Call `get_connect_capabilities` with `{}` for the catalog or with
 `{"domain":"drama"}` for the Drama contracts, examples, and error recovery.
 It reports the API and MCP schema versions and whether the current credential
 authorizes each listed tool. The contract is generated from the same Zod
-schemas used by the tools. MCP schema version follows the server version;
-`meta.version` is per record and used for concurrent writes. Applications can
+schemas used by the tools. MCP schema version follows the server version.
+D1 records use `meta.version`; Drama Contents uses `meta.write_etag`. Applications can
 use [`openapi.yaml`](./openapi.yaml) for the REST contract.
 
 The catalog includes 9 People tools, 9 [Songs tools](#songs), 9
@@ -700,39 +700,63 @@ review. The fixture is not a runtime data source.
 
 ## Drama Contents
 
-`0007_drama_contents.sql` adds `drama_contents` and its per-version
-`drama_content_change_log`. Record and audit writes commit in the same D1 batch.
-The migration is additive and requires no backfill to deploy the API.
+Drama Contents replaces the `web.drama.th`, `short.drama.th`, and
+`pinned.drama.th` authoring templates. Each active Drama Trailer can have one
+immutable `(drama_trailer_id, language)` identity per exact lowercase `th` or `en`.
+Connect uses D1 only for parent and soundtrack master data. It provides no
+automatic translation or language fallback.
 
-| Field | Storage and rules |
-| --- | --- |
-| `id` | D1 auto-incrementing integer. Returned in `drama_content`; omit from CREATE. |
-| `drama_trailer_id` | Required, immutable foreign key to `drama_trailers.drama_trailer_id`. Physical deletion of a referenced trailer is restricted. |
-| `language` | Required, immutable lowercase `th` or `en`. Queries match the exact language; a missing translation returns no result. |
-| `quote`, `long_story`, `short_story`, `pinned_comment` | Required nonblank plain text. Maximum lengths are 2,000, 50,000, 20,000, and 2,000 respectively. Text, attribution lines, Unicode, and line breaks are preserved. |
-| `tags`, `tags_short`, `tags_mandatory` | Required checked JSON arrays stored as SQLite text and returned as native arrays. Up to 50 tags per array, 100 characters per tag. |
-| `version`, `created_at`, `updated_at`, `deleted_at` | Server-managed version and UTC lifecycle timestamps. `meta.parent_deleted_at` is read from the trailer. |
-| `search_key` | Internal Unicode-normalized key; original text is preserved. |
+### Storage and configuration
 
-A trailer can have one record per language. The composite key stays reserved
-after deletion. Parent soft deletion hides its children from ordinary reads
-without changing their records or versions. Use `include_deleted=true` on
-get, list, or search to include both deleted children and those hidden by a
-deleted trailer. An active trailer is required for create, update, and restore.
-Restoring the parent makes its undeleted children visible again. Content
-deletion remains available if the parent is deleted.
+Set `R2_DATA_BUCKET` in the ignored `.env` or deployment environment to the
+existing private data bucket in the Connect account. `pnpm deploy` validates
+the name and builds Wrangler's `DRAMA_CONTENT_BUCKET` binding from it.
+`pnpm dev` uses local emulation; tests use an isolated bucket. `R2_DATA_URL`
+and `R2_API_KEY` belong to the existing read gateway and are not used by
+Connect. Keep the Drama Contents prefix excluded from that gateway and keep
+direct bucket access private. Clients need only the existing REST or MCP credentials.
 
-Hashtags begin with `#`, have text after it, and contain no whitespace.
-`tags_mandatory` includes `#ChornPlanetDrama`. Keep the approved soundtrack artist
-hashtag in the applicable inputs or shared mandatory set. The returned
-`publication_tags.website` is `unique(tags + tags_mandatory)`, and
-`publication_tags.short_video` is `unique(tags_short + tags_mandatory)` for
-YouTube Shorts and TikTok. The short-video set must contain exactly five unique
-tags after combining. Each set keeps the first occurrence of each exact tag;
-the stored input arrays keep their original order and duplicates. Render story
-text with escaping appropriate to the output context and render tags separately.
-Title and soundtrack attribution lines already in the story are not appended
-again.
+Keys have the form `drama/life-story-{year + 543}/{drama_trailer_id}/{language}.json`
+using the trailer's registered Gregorian year. For example,
+`drama/life-story-2569/the-day-no-one-sees-us/th.json`. Trailer year changes
+are rejected while either language object exists, including a soft-deleted
+object. A per-trailer Durable Object serializes these operations with content
+writes; it stores no publication data.
+
+### JSON and hashtags
+
+The nine fields below are required and serialized in this order as two-space
+UTF-8 JSON (`application/json; charset=utf-8`). Extra fields are rejected.
+Quote and pinned comment are limited to 2,000 characters, long story to 50,000,
+short story to 20,000, and serialized JSON to 512 KiB. Text, line breaks, and
+Unicode are preserved. Render prose with context-appropriate escaping and tags
+separately.
+
+Thai example:
+
+```json
+{
+  "drama_trailer_id": "example-trailer",
+  "language": "th",
+  "quote": "ยังมีความหวังเสมอ ❤️",
+  "long_story": "ฝนหยุดแล้ว\n\nพวกเขาเดินกลับบ้าน",
+  "short_story": "พวกเขาเดินกลับบ้าน ☀️",
+  "pinned_comment": "คุณจะเริ่มใหม่อย่างไร?",
+  "tags": ["#กำลังใจ", "#เริ่มต้นใหม่"],
+  "tags_short": ["#กำลังใจ", "#เริ่มต้นใหม่", "#เรื่องเล่า", "#หนังสั้น"],
+  "tags_mandatory": ["#ChornPlanetDrama"]
+}
+```
+
+Hashtags start with `#`, contain a letter or number, and have no whitespace.
+Each input array is limited to 50 tags, each at most 100 characters.
+`tags_mandatory` must include `#ChornPlanetDrama`. With a soundtrack, both
+combined sets must contain a hashtag matching either registered artist
+nickname (case-insensitive, ignoring nickname whitespace). Website tags are
+`unique(tags + tags_mandatory)`; YouTube Shorts and TikTok use
+`unique(tags_short + tags_mandatory)`, which must contain exactly five tags.
+First occurrence wins in both sets; stored arrays retain their original
+order and duplicates. Tags are never appended to the narrative.
 
 ### REST and MCP
 
@@ -741,27 +765,29 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-The REST contract is `1.1.0`; the MCP server and capability schema are `1.3.0`.
+REST/OpenAPI, MCP server, and capability schema are `2.0.0`.
 
 | REST | MCP |
 | --- | --- |
-| `POST /` | `create_drama_content` |
+| `POST /` or `POST /{language}` | `create_drama_content` |
 | `GET /` | `list_drama_contents` |
-| `GET /search` | `search_drama_contents` |
 | `GET /statistics` | `get_drama_content_statistics` |
 | `POST /check-duplicate` | `check_duplicate_drama_content` |
+| `GET /{drama_trailer_id}` | `get_bilingual_drama_content` |
 | `GET /{drama_trailer_id}/{language}` | `get_drama_content` |
-| `PATCH /{drama_trailer_id}/{language}` | `update_drama_content` |
+| `PUT` or `PATCH /{drama_trailer_id}/{language}` | `update_drama_content` |
 | `DELETE /{drama_trailer_id}/{language}` | `delete_drama_content` |
 | `POST /{drama_trailer_id}/{language}/restore` | `restore_drama_content` |
 
-`check-duplicate` uses POST with `{ "drama_trailer_id": "...", "language": "th" }`
-as in Drama Trailers. It includes deleted records and does not reserve the
-identity. On `DUPLICATE_DRAMA_CONTENT`, read the record with
+`POST /v1/drama/drama_contents/th` and `/en` are create aliases. The route
+language must match the document. Add `?validate_only=true` to a create route
+to validate a payload and resolve the key without creating or reserving it.
+`check-duplicate` accepts `{ "drama_trailer_id": "...", "language": "th" }`
+and includes deleted records. On `DUPLICATE_DRAMA_CONTENT`, read with
 `include_deleted=true` and review whether it should be restored.
 
-The following is an illustrative REST CREATE body for an existing active
-trailer. For MCP, wrap the same body in `{ "drama_content": … }`.
+English example, for a trailer with the artist nickname `Artist`. For MCP
+create, wrap the Thai or English document in `{ "drama_content": … }`.
 
 ```json
 {
@@ -777,66 +803,72 @@ trailer. For MCP, wrap the same body in `{ "drama_content": … }`.
 }
 ```
 
-CREATE returns `201` with `Location`, `ETag: "1"`, and `X-Record-Version: 1`.
-Single-record operations return `{ data: { drama_content, meta, publication_tags } }`.
-For example, the response metadata for a newly created active record is:
+CREATE returns `201` with `Location` and `ETag`. Single-document operations
+return `{ data: { drama_content, meta, publication_tags } }`. `meta` contains
+the actual R2 `object_key`, `etag`, `size_bytes`, and `uploaded_at`, plus
+`write_etag`, `deleted_at`, and `parent_deleted_at`. The Connect `ETag` header
+and `meta.write_etag` combine the R2 ETag and upload revision so the
+precondition changes even when document bytes stay the same.
 
-```json
-{
-  "version": 1,
-  "created_at": "2026-12-14T04:00:00.000Z",
-  "updated_at": "2026-12-14T04:00:00.000Z",
-  "deleted_at": null,
-  "parent_deleted_at": null
-}
-```
+Send that exact quoted value as REST `If-Match` or MCP `etag` for updates,
+deletes, and restores. Numeric `?version=`, `X-Record-Version`, and D1-assigned
+IDs no longer apply to Drama Contents. PUT replaces the full document and
+requires both identity fields to match the path. PATCH merges editable fields
+and replaces supplied arrays. MCP update accepts either `drama_content` or
+`patch`. A missing precondition returns `428`; `409 ETAG_CONFLICT` requires
+reading and reviewing the latest state before retrying. After a failed write
+verification, read back before making any further changes.
 
-Fetch the record before updating, deleting, or restoring. REST takes
-`If-Match` or `?version=`; MCP takes `{ drama_trailer_id, language, version }`
-plus `patch` for updates. PATCH rejects identity fields and applies hashtag
-validation after merging. Missing REST versions return `428`; stale writes
-return `409 VERSION_CONFLICT` with `details.current_version`. Re-read and
-review the current record before retrying. An unavailable parent returns
-`400 INVALID_DRAMA_TRAILER`.
+Delete marks R2 metadata and reserves the same identity. Use
+`include_deleted=true` to read the deleted document and acquire its current
+write ETag before restoring it. Parent soft deletion hides both documents
+from active reads. An active parent is required for create, update and
+restore; deletion remains available for a hidden child.
 
-List and search accept `drama_trailer_id`, `language`, `include_deleted`,
-`page`, `limit`, and `sort=id|drama_trailer_id|language|created_at|updated_at`
-with `order=asc|desc`. REST defaults to 20 (max 100); MCP defaults to 5
-(max 10). Responses contain `{ data, pagination }`; search also echoes
-`query.q`. Search is a Unicode-normalized substring match over quote, stories,
-pinned comment, and all hashtags. Statistics count total, active, deleted,
-and records hidden only by their deleted parent. Language breakdowns and
-coverage use active content; coverage counts distinct trailers overall, by
-Thai, by English, with both, and active trailers without content.
+Bilingual GET returns `availability.th`, `availability.en`, `documents.th`,
+`documents.en`, and `complete`. Only two valid, active documents are
+complete. Writes are per language. On partial failure keep successful
+documents, stop the batch, and retry only the failed language after checking
+what persisted.
+
+List accepts `drama_trailer_id`, `language`, `include_deleted`, `page`, `limit`,
+`sort=drama_trailer_id|language|uploaded_at`, and `order=asc|desc`, and returns
+`{ data, pagination }`. REST defaults to 20 (max 100); MCP defaults to 5
+(max 10). List and statistics use bounded R2 metadata scans joined to D1
+trailer data; list downloads only the requested page. If the scan limit is
+reached, list by trailer. Statistics measure coverage of active trailers from
+object metadata and do not revalidate every JSON body. Full-text search is
+retired: REST `/search` returns `410`, and MCP no longer advertises it.
 
 ### Migration, registration, and legacy cutover
 
-Run `pnpm db:migrate:local` and the checks below. For an approved release, take
-a private D1 export and a Time Travel bookmark, confirm `0007` is the only
-pending migration, apply `pnpm db:migrate:remote`, then deploy the verified
-`main` Worker. Check `/health`, confirm unauthorized requests are rejected,
-verify authenticated REST reads and MCP discovery, and confirm no migrations
-are pending. Stop if the migration or verification fails.
+Run `pnpm db:migrate:local` and the checks below. For the authorized R2 cutover,
+check both legacy D1 tables, take a private export and Time Travel bookmark,
+and verify the data gateway excludes the Drama Contents prefix. Deploy
+verified `main` with `pnpm deploy`, which provisions the write coordinator.
+Verify authenticated REST and MCP behavior before applying `0008` with
+`pnpm db:migrate:remote`. Confirm no migrations are pending. The migration
+refuses to drop a nonempty table. If legacy data exists, stop: back up and
+validate its parent relationships, convert the publication JSON, preserve
+deletion state, and verify every R2 copy and the archived audit history
+before scheduling a reviewed removal. Avoid concurrent legacy writes during
+cutover. After `0008`, recover by fixing the R2-backed release forward; an old
+D1-backed Worker cannot serve Drama Contents with the tables removed.
 
-Once the approved Thai JSON for `the-day-no-one-sees-us` is available, pass it
-to the registration script with `API_TOKEN` securely set:
+Pass both approved JSON files to the reference script with `API_TOKEN`
+securely set:
 
 ```sh
-node scripts/register-drama-content.mjs /path/to/approved-drama-content.json
+node scripts/register-drama-content.mjs /path/to/th.json /path/to/en.json
 ```
 
 The script defaults to local Connect. For approved production registration
-pass `https://connect.chornplanet.com` as the second argument. It removes the
-`id: null` placeholder, verifies the active trailer, checks for a duplicate,
-creates once if absent, and reads back every business field and the assigned ID
-and version. A deleted or differing record requires review. The checked-in
-legacy site content is not the approved registration payload.
-
-`drama_contents` replaces the `web.drama.th`, `short.drama.th`, and
-`pinned.drama.th` authoring standards in Connect. The parent site's existing
-published content still uses its legacy reader. Retain those files until all
-live locales are migrated and verified and the application's server-side REST
-reader is validated. Connect does not synchronize or fall back to those files.
+pass `https://connect.chornplanet.com` as the third argument. The script
+preflights both documents and reads any existing objects before creating
+either language. It reports verified identical documents, stops on any
+difference or failed write, compares every field after creation, and reports
+each key and ETag. The parent site's legacy reader and published files remain
+in place until a separately verified site cutover.
 
 ## People migrations
 
@@ -881,18 +913,16 @@ without explicit approval. Do not modify production data during local verificati
 
 ```sh
 pnpm check   # Worker and Node TypeScript projects
-pnpm test    # Vitest in workerd with local D1 and real migrations
+pnpm test    # Vitest in workerd with local D1, real migrations, and isolated R2
 pnpm build   # wrangler deploy --dry-run
 ```
 
 Tests seed the original schema with synthetic people, apply the remaining
 migrations and activate normalized keys, then exercise auth, MCP, CRUD, search,
 statistics, the change feed, and sync. Storage is isolated per test file.
-Drama Contents tests verify the migration, relationships, exact text read-back,
-publication hashtags, lifecycle and version conflicts, and all REST/MCP
-operations on isolated D1.
-For the `1.3.0` release, the local migration, type checks, Worker dry-run
-build, and all 138 tests passed.
+Drama Contents tests cover the removal migration, configured bucket, exact
+Unicode read-back, bilingual availability, ETag conflicts, lifecycle, and
+shared REST/MCP operations.
 
 `json/multiverse.people.th.json` is a retained archive of Multiverse character
 metadata. The Worker does not read it.

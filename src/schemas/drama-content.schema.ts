@@ -3,14 +3,19 @@ import { dramaTrailerIdSchema } from "./drama-trailer.schema";
 import { booleanQuerySchema, limitSchema, pageSchema } from "./query.schema";
 
 export const dramaContentLanguage = z.enum(["th", "en"]).describe("Exact lowercase language; no fallback.");
+export const dramaContentTrailerId = z.string()
+  .refine((id) => id === id.trim(), "The identifier must not have leading or trailing whitespace")
+  .pipe(dramaTrailerIdSchema);
 export const dramaContentIdentity = z.strictObject({
-  drama_trailer_id: dramaTrailerIdSchema,
+  drama_trailer_id: dramaContentTrailerId,
   language: dramaContentLanguage,
 });
 
 const prose = (max: number) => z.string().min(1).max(max).regex(/[^\s\p{White_Space}]/u, "Text must not be blank")
   .describe("Plain text; whitespace, punctuation, and Unicode are preserved.");
-const hashtag = z.string().max(100).regex(/^#[^\s\p{White_Space}#]+$/u, "Expected a nonempty hashtag without whitespace");
+const hashtag = z.string().max(100)
+  .regex(/^#[^\s\p{White_Space}#]+$/u, "Expected a nonempty hashtag without whitespace")
+  .regex(/[\p{L}\p{N}]/u, "Expected a letter or number");
 const hashtags = z.array(hashtag).max(50);
 const fields = z.strictObject({
   quote: prose(2000),
@@ -30,7 +35,7 @@ export function publicationTags(content: Pick<DramaContent, "tags" | "tags_short
   };
 }
 
-const recordFields = fields.extend(dramaContentIdentity.shape);
+const recordFields = dramaContentIdentity.extend(fields.shape);
 export const dramaContentInput = recordFields.refine((content) => publicationTags(content).short_video.length === 5, {
   path: ["tags_short"], message: "tags_short and tags_mandatory must contain exactly five unique hashtags combined",
 });
@@ -40,22 +45,32 @@ export const dramaContentPatch = fields.partial()
 
 const count = z.number().int().nonnegative();
 export const dramaContentRecord = z.strictObject({
-  drama_content: recordFields.extend({ id: z.number().int().positive().describe("Numeric ID assigned by D1.") }),
+  drama_content: recordFields,
   meta: z.strictObject({
-    version: z.number().int().positive(),
-    created_at: z.iso.datetime(),
-    updated_at: z.iso.datetime(),
+    object_key: z.string(),
+    etag: z.string(),
+    write_etag: z.string().describe("Send this strong validator as If-Match for writes."),
+    size_bytes: count,
+    uploaded_at: z.iso.datetime(),
     deleted_at: z.iso.datetime().nullable(),
     parent_deleted_at: z.iso.datetime().nullable().describe("When set, the record is hidden from active publication reads."),
   }),
   publication_tags: z.strictObject({ website: z.array(hashtag), short_video: z.array(hashtag).length(5) }),
 });
 export const dramaContentResult = z.strictObject({ data: dramaContentRecord });
+export const dramaContentBilingualResult = z.strictObject({
+  data: z.strictObject({
+    drama_trailer_id: dramaContentTrailerId,
+    complete: z.boolean(),
+    availability: z.strictObject({ th: z.boolean(), en: z.boolean() }),
+    documents: z.strictObject({ th: dramaContentRecord.nullable(), en: dramaContentRecord.nullable() }),
+  }),
+});
 export const dramaContentPage = z.strictObject({
   data: z.array(dramaContentRecord),
   pagination: z.strictObject({ page: count.min(1), limit: count.min(1), total: count, total_pages: count }),
 });
-export const dramaContentSearchResult = dramaContentPage.extend({ query: z.strictObject({ q: z.string() }) });
+export const dramaContentWriteTag = z.string().regex(/^"[\x21\x23-\x2B\x2D-\x7E]{1,255}"$/);
 export const duplicateDramaContentResult = z.strictObject({
   data: dramaContentIdentity.extend({
     duplicate: z.boolean(),
@@ -84,11 +99,10 @@ export const dramaContentList = z.strictObject({
   include_deleted: booleanQuerySchema,
   page: pageSchema,
   limit: limitSchema,
-  sort: z.enum(["id", "drama_trailer_id", "language", "created_at", "updated_at"]).default("id"),
+  sort: z.enum(["drama_trailer_id", "language", "uploaded_at"]).default("drama_trailer_id"),
   order: z.enum(["asc", "desc"]).default("asc"),
 });
-export const dramaContentSearch = dramaContentList.extend({ q: z.string().trim().min(1).max(100) });
 export type DramaContent = z.infer<typeof recordFields>;
 export type DramaContentIdentity = z.infer<typeof dramaContentIdentity>;
 export type DramaContentPatch = z.infer<typeof dramaContentPatch>;
-export type DramaContentQuery = z.infer<typeof dramaContentList> | z.infer<typeof dramaContentSearch>;
+export type DramaContentQuery = z.infer<typeof dramaContentList>;

@@ -19,7 +19,7 @@
 
 ## AI integrations
 
-- Applications use REST; AI integrations use MCP. Both must use the shared validation and services. D1 is the single source of truth; do not fall back to repository JSON.
+- Applications use REST; AI integrations use MCP. Both must use the shared validation and services. D1 is the source of truth for People, Songs, and Drama Trailers; R2 is the source of truth for Drama Contents. Do not fall back to repository JSON.
 - Start with `tools/list` on the active connection. Follow live input and output schemas and consult `get_connect_capabilities` for domain rules. Never invent endpoints, tool names, fields, types, enum values, identifiers, or defaults. Missing tools do not establish that REST or D1 lacks the capability.
 - Verify existing records and entity relationships before writing. For Drama, check that cast members are active and `is_drama=true`, and that any selected song is active. Check for duplicates before create and fetch the current record version before updates. Re-read and review on a version conflict.
 - Verify persisted data after a successful write and only then report completion. Report unsupported capabilities, missing input, or unsuccessful calls explicitly instead of submitting speculative data.

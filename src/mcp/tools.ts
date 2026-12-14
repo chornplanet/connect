@@ -3,14 +3,15 @@ import { z } from "zod";
 import { errorPayload, isApiError } from "../lib/errors";
 import { escapeLike, MAX_BODY_BYTES } from "../lib/http";
 import {
-  dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPage, dramaContentPatch,
-  dramaContentResult, dramaContentSearch, dramaContentSearchResult, dramaContentStatisticsResult,
+  dramaContentBilingualResult, dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPage, dramaContentPatch,
+  dramaContentResult, dramaContentStatisticsResult, dramaContentWriteTag,
   duplicateDramaContentResult,
 } from "../schemas/drama-content.schema";
 import {
-  changeDramaContent, checkDuplicateDramaContent, createDramaContent,
-  getDramaContent, getDramaContentStatistics, listDramaContents,
+  checkDuplicateDramaContent, getBilingualDramaContent, getDramaContent, getDramaContentStatistics, listDramaContents,
 } from "../services/drama-content.service";
+import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
+import type { AppEnv } from "../types/env";
 import {
   dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerMcpFilters, dramaTrailerPatch,
   dramaTrailerRecord, dramaTrailerSearch,
@@ -44,7 +45,7 @@ import {
 } from "../services/people.service";
 import { changeSong, checkDuplicateSong, createSong, getSong, getSongStatistics, listSongs, searchSongs } from "../services/song.service";
 import {
-  changeDramaTrailer, checkDuplicateDramaTrailer, createDramaTrailer,
+  checkDuplicateDramaTrailer, createDramaTrailer,
   getDramaTrailer, getDramaTrailerStatistics, listDramaTrailers,
 } from "../services/drama-trailer.service";
 import { READ_SCOPE, WRITE_SCOPE } from "./auth";
@@ -84,7 +85,11 @@ const songSearchInput = songSearchSchema.extend(pagination).refine(
 );
 const songVersion = z.strictObject({ song_id: songIdSchema, version });
 const dramaVersion = dramaTrailerIdInput.extend({ version });
-const dramaContentVersion = dramaContentIdentity.extend({ version });
+const dramaContentPrecondition = dramaContentIdentity.extend({ etag: dramaContentWriteTag });
+const dramaContentUpdate = dramaContentPrecondition.extend({
+  drama_content: dramaContentInput.optional(),
+  patch: dramaContentPatch.optional(),
+}).refine(({ drama_content, patch }) => Boolean(drama_content) !== Boolean(patch), "Supply exactly one of drama_content or patch.");
 const dramaContentMcpFilters = { ...pagination, include_deleted: optionalFlag };
 const duplicateInput = z.strictObject({
   people_id: peopleIdSchema.optional(),
@@ -127,11 +132,12 @@ function toolResult(data: object, isError = false): CallToolResult {
 }
 
 export function connectMcpServer(
-  db: D1Database,
+  env: AppEnv,
   credentials: { kind: "dot" } | { kind: "oauth"; auth: AuthInfo },
   era: "legacy" | "modern",
   requestId: string,
 ) {
+  const { DB: db } = env;
   const server = new McpServer(connectServerInfo, { instructions: connectInstructions });
   const catalog: Array<{
     name: string;
@@ -289,44 +295,50 @@ export function connectMcpServer(
     async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
   drama("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
-      data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "update", patch }),
+      data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch })),
     }), true, dramaResult);
   drama("delete_drama_trailer", "Fetch the trailer first, then soft-delete using its current version. Re-read and review on conflict.",
     dramaVersion, async ({ drama_trailer_id, version }) => ({
-      data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "delete" }),
+      data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "delete" })),
     }), true, dramaResult);
   drama("restore_drama_trailer", "Fetch the deleted trailer with include_deleted=true before restoring. Re-read and review on conflict.",
     dramaVersion, async ({ drama_trailer_id, version }) => ({
-      data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "restore" }),
+      data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "restore" })),
     }), true, dramaResult);
 
-  drama("get_drama_content", "Read publication content and its current version by trailer and exact language.",
+  drama("get_drama_content", "Read publication content and its current write ETag by trailer and exact language.",
     dramaContentIdentity.extend({ include_deleted: optionalFlag }),
-    async ({ include_deleted, ...identity }) => ({ data: await getDramaContent(db, identity, include_deleted) }),
+    async ({ include_deleted, ...identity }) => ({ data: await getDramaContent(env, identity, include_deleted) }),
     false, dramaContentResult);
+  drama("get_bilingual_drama_content", "Read both language documents and publication completeness without language fallback.",
+    dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await getBilingualDramaContent(env, drama_trailer_id) }),
+    false, dramaContentBilingualResult);
   drama("list_drama_contents", "List publication content by trailer, exact language, or deletion visibility.",
-    dramaContentList.extend(dramaContentMcpFilters), (query) => listDramaContents(db, query), false, dramaContentPage);
-  drama("search_drama_contents", "Search Thai or English quotes, stories, pinned comments, and hashtags.",
-    dramaContentSearch.extend(dramaContentMcpFilters), (query) => listDramaContents(db, query), false, dramaContentSearchResult);
+    dramaContentList.extend(dramaContentMcpFilters), (query) => listDramaContents(env, query), false, dramaContentPage);
   drama("check_duplicate_drama_content", "Check a trailer and language identity, including soft-deleted records.",
-    dramaContentIdentity, async (identity) => ({ data: await checkDuplicateDramaContent(db, identity) }),
+    dramaContentIdentity, async (identity) => ({ data: await checkDuplicateDramaContent(env, identity) }),
     false, duplicateDramaContentResult);
   drama("get_drama_content_statistics", "Count records and measure active trailer coverage by language.",
-    z.strictObject({}), async () => ({ data: await getDramaContentStatistics(db) }), false, dramaContentStatisticsResult);
-  drama("create_drama_content", "Create publication content for an existing active trailer. D1 assigns the numeric ID.",
+    z.strictObject({}), async () => ({ data: await getDramaContentStatistics(env) }), false, dramaContentStatisticsResult);
+  drama("create_drama_content", "Create and verify one language document for an active trailer.",
     z.strictObject({ drama_content: dramaContentInput }),
-    async ({ drama_content }) => ({ data: await createDramaContent(db, drama_content) }), true, dramaContentResult);
-  drama("update_drama_content", "Update publication content using its current version. Re-read and review on conflict.",
-    dramaContentVersion.extend({ patch: dramaContentPatch }), async ({ version, patch, ...identity }) => ({
-      data: await changeDramaContent(db, identity, version, { operation: "update", patch }),
+    async ({ drama_content }) => ({
+      data: await unwrapDramaWrite(dramaWriter(env, drama_content.drama_trailer_id).createContent(drama_content)),
     }), true, dramaContentResult);
-  drama("delete_drama_content", "Soft-delete publication content using its current version. Re-read and review on conflict.",
-    dramaContentVersion, async ({ version, ...identity }) => ({
-      data: await changeDramaContent(db, identity, version, { operation: "delete" }),
+  drama("update_drama_content", "Send meta.write_etag as etag and either a full drama_content replacement or a patch.",
+    dramaContentUpdate, async (input) => ({
+      data: await unwrapDramaWrite(dramaWriter(env, input.drama_trailer_id).changeContent(
+        { drama_trailer_id: input.drama_trailer_id, language: input.language }, input.etag,
+        contentUpdate(input),
+      )),
     }), true, dramaContentResult);
-  drama("restore_drama_content", "Read with include_deleted=true before restoring. The parent trailer must be active.",
-    dramaContentVersion, async ({ version, ...identity }) => ({
-      data: await changeDramaContent(db, identity, version, { operation: "restore" }),
+  drama("delete_drama_content", "Soft-delete publication content using meta.write_etag. Re-read and review on conflict.",
+    dramaContentPrecondition, async ({ etag, ...identity }) => ({
+      data: await unwrapDramaWrite(dramaWriter(env, identity.drama_trailer_id).changeContent(identity, etag, { operation: "delete" })),
+    }), true, dramaContentResult);
+  drama("restore_drama_content", "Read with include_deleted=true and use meta.write_etag. The parent trailer must be active.",
+    dramaContentPrecondition, async ({ etag, ...identity }) => ({
+      data: await unwrapDramaWrite(dramaWriter(env, identity.drama_trailer_id).changeContent(identity, etag, { operation: "restore" })),
     }), true, dramaContentResult);
 
   registerTool("connect", "get_connect_capabilities", "Discover the current Connect tool catalog, contracts, and integration guidance.",
@@ -341,4 +353,10 @@ export function connectMcpServer(
     }));
 
   return server;
+}
+
+function contentUpdate(input: z.infer<typeof dramaContentUpdate>) {
+  if (input.drama_content) return { operation: "replace" as const, content: input.drama_content };
+  if (input.patch) return { operation: "update" as const, patch: input.patch };
+  throw new Error("Validated Drama Contents update has no replacement or patch.");
 }

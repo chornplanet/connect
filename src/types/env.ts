@@ -1,5 +1,9 @@
+import type { DramaWrites } from "../services/drama-writes";
+
 export interface AppEnv {
   DB: D1Database;
+  DRAMA_CONTENT_BUCKET?: R2Bucket;
+  DRAMA_WRITES: DurableObjectNamespace<DramaWrites>;
   API_TOKEN: string;
   MCP_RESOURCE_URL?: string;
   OAUTH_KV: KVNamespace;

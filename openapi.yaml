@@ -1,11 +1,11 @@
 openapi: 3.0.3
 info:
   title: Chorn Planet Connect API
-  version: 1.1.0
+  version: 2.0.0
   description: |
-    REST API backed by Cloudflare D1 for Chorn Planet People, Songs, Drama Trailers, and Drama Contents.
-    D1 is the source of truth. Records are versioned, mutations are logged in the
-    same transaction, and deletes are soft deletes.
+    Cloudflare D1 is the source of truth for People, Songs, and Drama Trailers.
+    Cloudflare R2 is the source of truth for Drama Contents JSON. Both storage
+    systems support guarded writes and soft deletes.
 
     All `/v1/*` and Drama Trailer endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
     Responses are not cacheable.
@@ -43,7 +43,8 @@ components:
           schema: { $ref: "#/components/schemas/SongResult" }
     DramaContentResult:
       description: Publication content, lifecycle metadata, and deduplicated channel hashtags.
-      headers: *dramaTrailerHeaders
+      headers:
+        ETag: { description: Strong write validator; equals meta.write_etag., schema: { type: string } }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/DramaContentResult" }
@@ -330,6 +331,7 @@ components:
       type: string
       maxLength: 100
       pattern: '^#[^\s\u0085#]+$'
+      description: Must contain a Unicode letter or number.
     DramaContentPatch:
       type: object
       minProperties: 1
@@ -353,7 +355,7 @@ components:
     DramaContentCreate:
       type: object
       additionalProperties: false
-      description: Requires an active parent. Send exact plain text and approved hashtags; omit id and meta.
+      description: Requires an active parent. Send exact plain text and approved hashtags; omit id and meta. Both combined hashtag sets must include a soundtrack artist nickname hashtag when a soundtrack is selected.
       required: &dramaContentRequired [drama_trailer_id, language, quote, long_story, short_story, pinned_comment, tags, tags_short, tags_mandatory]
       properties:
         <<: [*dramaContentIdentity, *dramaContentFields]
@@ -361,22 +363,16 @@ components:
       type: object
       required: [drama_content, meta, publication_tags]
       properties:
-        drama_content:
-          type: object
-          additionalProperties: false
-          allOf:
-            - required: *dramaContentRequired
-            - required: [id]
-          properties:
-            <<: [*dramaContentIdentity, *dramaContentFields]
-            id: { type: integer, minimum: 1, readOnly: true }
+        drama_content: { $ref: "#/components/schemas/DramaContentCreate" }
         meta:
           type: object
-          required: [version, created_at, updated_at, deleted_at, parent_deleted_at]
+          required: [object_key, etag, write_etag, size_bytes, uploaded_at, deleted_at, parent_deleted_at]
           properties:
-            version: { type: integer, minimum: 1 }
-            created_at: { type: string, format: date-time }
-            updated_at: { type: string, format: date-time }
+            object_key: { type: string, description: "drama/life-story-{trailer.year + 543}/{drama_trailer_id}/{language}.json" }
+            etag: { type: string, description: Actual R2 object ETag. }
+            write_etag: { type: string, description: Quoted strong validator combining the R2 ETag and upload revision. }
+            size_bytes: { type: integer, minimum: 0 }
+            uploaded_at: { type: string, format: date-time }
             deleted_at: &dramaContentDeletedAt { type: string, format: date-time, nullable: true }
             parent_deleted_at: *dramaContentDeletedAt
         publication_tags:
@@ -1819,7 +1815,7 @@ paths:
           in: query
           description: Include content that is soft-deleted or whose parent is soft-deleted.
           schema: { type: boolean, default: false }
-        - &contentSort { name: sort, in: query, schema: { type: string, enum: [id, drama_trailer_id, language, created_at, updated_at], default: id } }
+        - { name: sort, in: query, schema: { type: string, enum: [drama_trailer_id, language, uploaded_at], default: drama_trailer_id } }
         - *dramaOrder
       responses:
         "200":
@@ -1829,19 +1825,41 @@ paths:
               schema: { $ref: "#/components/schemas/DramaContentList" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     post:
       tags: [Drama Contents]
       summary: Create content for an active trailer
-      requestBody:
+      parameters:
+        - &contentValidateOnly
+          name: validate_only
+          in: query
+          schema: { type: boolean, default: false }
+          description: Validate the full document and resolve its key without writing or reserving it.
+      requestBody: &contentDocumentBody
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/DramaContentCreate" }
-      responses:
+      responses: &contentCreateResponses
+        "200":
+          description: Validation-only result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [drama_trailer_id, language, object_key, valid]
+                    properties:
+                      <<: *dramaContentIdentity
+                      object_key: { type: string }
+                      valid: { type: boolean, enum: [true] }
         "201":
-          description: Created content with its D1-assigned numeric ID.
+          description: Created and verified R2 document.
           headers:
-            <<: *dramaTrailerHeaders
+            ETag: { schema: { type: string } }
             Location: { schema: { type: string } }
           content:
             application/json:
@@ -1851,35 +1869,24 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/drama/drama_contents/{language}:
+    post:
+      tags: [Drama Contents]
+      summary: Alias for creating one language document
+      parameters:
+        - $ref: "#/components/parameters/DramaContentLanguage"
+        - *contentValidateOnly
+      requestBody: *contentDocumentBody
+      responses: *contentCreateResponses
   /v1/drama/contents/search:
     get:
       tags: [Drama Contents]
-      summary: Search Thai or English publication text and hashtags
-      parameters:
-        - { name: q, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
-        - *dramaPage
-        - *dramaLimit
-        - *contentTrailer
-        - *contentLanguage
-        - *contentDeleted
-        - *contentSort
-        - *dramaOrder
+      deprecated: true
+      summary: Retired full-text search endpoint
       responses:
-        "200":
-          description: Matching content and echoed search query.
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/DramaContentList"
-                  - type: object
-                    required: [query]
-                    properties:
-                      query:
-                        type: object
-                        required: [q]
-                        properties: { q: { type: string } }
-        "400": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
   /v1/drama/contents/statistics:
     get:
@@ -1896,6 +1903,7 @@ paths:
                 properties:
                   data: { $ref: "#/components/schemas/DramaContentStatistics" }
         "401": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/drama/contents/check-duplicate:
     post:
       tags: [Drama Contents]
@@ -1930,13 +1938,65 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
+  /v1/drama/contents/{trailer_or_language}:
+    post:
+      tags: [Drama Contents]
+      summary: Create one language document; path and body languages must match
+      parameters:
+        - name: trailer_or_language
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/DramaContentLanguage" }
+        - *contentValidateOnly
+      requestBody: *contentDocumentBody
+      responses: *contentCreateResponses
+    get:
+      tags: [Drama Contents]
+      summary: Read both languages and whether publication content is complete
+      parameters:
+        - name: trailer_or_language
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/DramaTrailerId" }
+      responses:
+        "200":
+          description: Per-language availability and documents; missing documents are null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [drama_trailer_id, complete, availability, documents]
+                    properties:
+                      drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                      complete: { type: boolean }
+                      availability:
+                        type: object
+                        required: [th, en]
+                        properties: { th: { type: boolean }, en: { type: boolean } }
+                      documents:
+                        type: object
+                        required: [th, en]
+                        properties:
+                          th: &optionalDramaContentRecord
+                            oneOf:
+                              - $ref: "#/components/schemas/DramaContentRecord"
+                              - { type: object, nullable: true, enum: [null] }
+                          en: *optionalDramaContentRecord
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/drama/contents/{drama_trailer_id}/{language}:
     parameters: &dramaContentItemParameters
       - $ref: "#/components/parameters/DramaTrailerId"
       - $ref: "#/components/parameters/DramaContentLanguage"
     get:
       tags: [Drama Contents]
-      summary: Read content and its current version
+      summary: Read content and its current write ETag
       parameters: [*contentDeleted]
       responses:
         "200": { $ref: "#/components/responses/DramaContentResult" }
@@ -1945,32 +2005,44 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
     patch:
       tags: [Drama Contents]
-      summary: Update content using its current version
-      parameters: *songVersionParameters
+      summary: Patch content using its current write ETag
+      parameters: &contentWriteParameters
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string }
+          description: Send the exact quoted ETag received from Connect, also available as meta.write_etag.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/DramaContentPatch" }
-      responses:
-        <<: &dramaContentMutationResponses
-          "200": { $ref: "#/components/responses/DramaContentResult" }
-          "400": { $ref: "#/components/responses/Error" }
-          "401": { $ref: "#/components/responses/Error" }
-          "404": { $ref: "#/components/responses/Error" }
-          "409": { $ref: "#/components/responses/Error" }
-          "428": { $ref: "#/components/responses/Error" }
+      responses: &dramaContentMutationResponses
+        "200": { $ref: "#/components/responses/DramaContentResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "428": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [Drama Contents]
+      summary: Replace the complete document using its current write ETag
+      parameters: *contentWriteParameters
+      requestBody: *contentDocumentBody
+      responses: *dramaContentMutationResponses
     delete:
       tags: [Drama Contents]
-      summary: Soft-delete content using its current version
-      parameters: *songVersionParameters
+      summary: Soft-delete content using its current write ETag
+      parameters: *contentWriteParameters
       responses: *dramaContentMutationResponses
   /v1/drama/contents/{drama_trailer_id}/{language}/restore:
     parameters: *dramaContentItemParameters
     post:
       tags: [Drama Contents]
       summary: Restore deleted content for an active trailer
-      parameters: *songVersionParameters
+      parameters: *contentWriteParameters
       responses: *dramaContentMutationResponses

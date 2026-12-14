@@ -1,227 +1,306 @@
-import { ApiError, errorText, isUniqueConstraintError, zodErrorDetails } from "../lib/errors";
-import { nowIso } from "../lib/http";
-import { normalizeNameKey } from "../lib/name-key";
+import { ApiError, zodErrorDetails } from "../lib/errors";
+import { MAX_BODY_BYTES, nowIso } from "../lib/http";
 import {
-  dramaContentInput, publicationTags, type DramaContent, type DramaContentIdentity,
-  type DramaContentPatch, type DramaContentQuery,
+  dramaContentIdentity, dramaContentInput, dramaContentLanguage, publicationTags,
+  type DramaContent, type DramaContentIdentity, type DramaContentPatch, type DramaContentQuery,
 } from "../schemas/drama-content.schema";
+import type { AppEnv } from "../types/env";
 
-type Operation = "create" | "update" | "delete" | "restore";
-type RecordContent = DramaContent & { id: number };
-type TagField = "tags" | "tags_short" | "tags_mandatory";
-type Row = Omit<RecordContent, TagField> & Record<TagField, string> & {
-  version: number;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
-  parent_deleted_at: string | null;
-};
+type Store = Pick<AppEnv, "DB" | "DRAMA_CONTENT_BUCKET">;
+type Parent = { drama_trailer_id: string; year: number; deleted_at: string | null; song_id: string | null };
+export type ContentChange =
+  | { operation: "replace"; content: DramaContent }
+  | { operation: "update"; patch: DramaContentPatch }
+  | { operation: "delete" | "restore" };
 
-const from = "FROM drama_contents AS c JOIN drama_trailers AS t ON t.drama_trailer_id = c.drama_trailer_id";
-const selected = `c.id, c.drama_trailer_id, c.language, c.quote, c.long_story, c.short_story, c.pinned_comment,
-  c.tags, c.tags_short, c.tags_mandatory, c.version, c.created_at, c.updated_at, c.deleted_at,
-  t.deleted_at AS parent_deleted_at`;
-const identityWhere = "c.drama_trailer_id = ? AND c.language = ?";
-const active = "c.deleted_at IS NULL AND t.deleted_at IS NULL";
+const prefix = "drama/life-story-";
+const contentType = "application/json; charset=utf-8";
+const languages = dramaContentLanguage.options;
 const duplicateMessage = "Content already exists for this trailer and language. Read it with include_deleted before retrying.";
+const parentColumns = "drama_trailer_id, year, deleted_at, json_extract(soundtrack, '$.song_id') AS song_id";
 
-function fromRow(row: Row) {
-  const { version, created_at, updated_at, deleted_at, parent_deleted_at, ...fields } = row;
-  const drama_content: RecordContent = {
-    ...fields,
-    tags: JSON.parse(row.tags),
-    tags_short: JSON.parse(row.tags_short),
-    tags_mandatory: JSON.parse(row.tags_mandatory),
-  };
-  return {
-    drama_content,
-    meta: { version, created_at, updated_at, deleted_at, parent_deleted_at },
-    publication_tags: publicationTags(drama_content),
-  };
-}
-
-function searchKey(text: string) {
-  return normalizeNameKey(text, "");
-}
-
-function values(content: DramaContent) {
-  const { quote, long_story, short_story, pinned_comment, tags, tags_short, tags_mandatory } = content;
-  return [
-    quote, long_story, short_story, pinned_comment,
-    JSON.stringify(tags), JSON.stringify(tags_short), JSON.stringify(tags_mandatory),
-    [quote, long_story, short_story, pinned_comment, ...tags, ...tags_short, ...tags_mandatory].map(searchKey).join("\n"),
-  ];
-}
-
-function select(db: D1Database, identity: DramaContentIdentity, includeDeleted: boolean) {
-  return db.prepare(`SELECT ${selected} ${from} WHERE ${identityWhere}${includeDeleted ? "" : ` AND ${active}`}`)
-    .bind(identity.drama_trailer_id, identity.language);
-}
-
-function notFound() {
-  return new ApiError(404, "NOT_FOUND", "Drama content not found.");
-}
-
-function conflict(version: number) {
-  return new ApiError(409, "VERSION_CONFLICT", "Record version does not match.", { current_version: version });
+function bucket(env: Store): R2Bucket {
+  if (!env.DRAMA_CONTENT_BUCKET) {
+    throw new ApiError(503, "DRAMA_CONTENT_STORAGE_UNAVAILABLE", "Drama Contents storage is not configured.");
+  }
+  return env.DRAMA_CONTENT_BUCKET;
 }
 
 function invalidParent() {
   return new ApiError(400, "INVALID_DRAMA_TRAILER", "drama_trailer_id must reference an active Drama Trailer.");
 }
 
-function handleWriteError(error: unknown): never {
-  const message = errorText(error);
-  if (message.includes("DRAMA_CONTENT_PARENT_NOT_ACTIVE")) throw invalidParent();
-  if (isUniqueConstraintError(error) && message.includes("drama_contents.drama_trailer_id, drama_contents.language")) {
-    throw new ApiError(409, "DUPLICATE_DRAMA_CONTENT", duplicateMessage);
+function notFound() {
+  return new ApiError(404, "NOT_FOUND", "Drama content not found.");
+}
+
+function integrityError() {
+  return new ApiError(502, "DRAMA_CONTENT_VERIFICATION_FAILED", "Drama content could not be verified. Read the current record before retrying.");
+}
+
+async function getParent(env: Store, id: string) {
+  const parent = await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers WHERE drama_trailer_id = ?`)
+    .bind(id).first<Parent>();
+  if (!parent) throw invalidParent();
+  return parent;
+}
+
+function objectKey(parent: Parent, identity: DramaContentIdentity) {
+  const { drama_trailer_id, language } = dramaContentIdentity.parse(identity);
+  if (drama_trailer_id !== parent.drama_trailer_id || !Number.isInteger(parent.year) || parent.year < 1 || parent.year > 9999) {
+    throw integrityError();
   }
-  throw error;
+  return `${prefix}${parent.year + 543}/${drama_trailer_id}/${language}.json`;
 }
 
-export async function getDramaContent(db: D1Database, identity: DramaContentIdentity, includeDeleted = false) {
-  const row = await select(db, identity, includeDeleted).first<Row>();
-  if (!row) throw notFound();
-  return fromRow(row);
+function writeTag(object: R2Object) {
+  // R2 ETags can repeat for identical bytes, including delete and restore.
+  return `"${object.etag}:${object.version}"`;
 }
 
-export async function checkDuplicateDramaContent(db: D1Database, identity: DramaContentIdentity) {
-  const { drama_trailer_id, language } = identity;
-  const found = await db.prepare(`SELECT 1 FROM drama_contents AS c WHERE ${identityWhere}`)
-    .bind(drama_trailer_id, language).first();
+function conflict(object: R2Object | null) {
+  return new ApiError(409, "ETAG_CONFLICT", "Content changed. Read and review it before retrying.", {
+    current_etag: object?.etag ?? null,
+    current_write_etag: object ? writeTag(object) : null,
+  });
+}
+
+function deletedAt(object: R2Object) {
+  return object.customMetadata?.deleted_at ?? null;
+}
+
+async function toRecord(object: R2ObjectBody, parent: Parent, identity: DramaContentIdentity, expectedText?: string) {
+  if (object.size > MAX_BODY_BYTES || object.key !== objectKey(parent, identity)) {
+    await object.body.cancel();
+    throw integrityError();
+  }
+  const text = await object.text();
+  if (expectedText !== undefined && text !== expectedText) throw integrityError();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw integrityError();
+  }
+  const result = dramaContentInput.safeParse(raw);
+  if (!result.success || result.data.drama_trailer_id !== identity.drama_trailer_id || result.data.language !== identity.language) {
+    throw integrityError();
+  }
   return {
-    drama_trailer_id, language, duplicate: found !== null,
-    ...(found && { conflict: { code: "DUPLICATE_DRAMA_CONTENT" as const, message: duplicateMessage } }),
+    drama_content: result.data,
+    meta: {
+      object_key: object.key,
+      etag: object.etag,
+      write_etag: writeTag(object),
+      size_bytes: object.size,
+      uploaded_at: object.uploaded.toISOString(),
+      deleted_at: deletedAt(object),
+      parent_deleted_at: parent.deleted_at,
+    },
+    publication_tags: publicationTags(result.data),
   };
 }
 
-function audit(
-  db: D1Database, operation: Operation, content: DramaContent, timestamp: string,
-  previous: RecordContent | null, changedFields: string[] | null,
-) {
-  return db.prepare(`INSERT INTO drama_content_change_log
-      (drama_content_id, operation, version, snapshot, previous_snapshot, changed_fields, created_at)
-    SELECT c.id, ?, c.version, json_set(?, '$.id', c.id), ?, ?, ?
-    FROM drama_contents AS c WHERE ${identityWhere} AND changes() = 1`)
-    .bind(operation, JSON.stringify(content), previous && JSON.stringify(previous),
-      changedFields && JSON.stringify(changedFields), timestamp, content.drama_trailer_id, content.language);
+async function read(env: Store, parent: Parent, identity: DramaContentIdentity, includeDeleted = false) {
+  if (parent.deleted_at && !includeDeleted) return null;
+  const object = await bucket(env).get(objectKey(parent, identity));
+  if (!object) return null;
+  if (deletedAt(object) && !includeDeleted) {
+    await object.body.cancel();
+    return null;
+  }
+  return toRecord(object, parent, identity);
 }
 
-export async function createDramaContent(db: D1Database, content: DramaContent) {
-  const now = nowIso();
-  try {
-    const [, , result] = await db.batch<Row>([
-      db.prepare(`INSERT INTO drama_contents (
-        drama_trailer_id, language, quote, long_story, short_story, pinned_comment,
-        tags, tags_short, tags_mandatory, search_key, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(content.drama_trailer_id, content.language, ...values(content), now, now),
-      audit(db, "create", content, now, null, null),
-      select(db, content, true),
-    ]);
-    return fromRow(result.results[0]);
-  } catch (error) {
-    handleWriteError(error);
-  }
+export async function getDramaContent(env: Store, identity: DramaContentIdentity, includeDeleted = false) {
+  const record = await read(env, await getParent(env, identity.drama_trailer_id), identity, includeDeleted);
+  if (!record) throw notFound();
+  return record;
 }
 
-export async function changeDramaContent(
-  db: D1Database, identity: DramaContentIdentity, expectedVersion: number,
-  change: { operation: "update"; patch: DramaContentPatch } | { operation: "delete" | "restore" },
-) {
-  const { drama_content: previous, meta } = await getDramaContent(db, identity, true);
-  const { operation } = change;
-  if (meta.version !== expectedVersion) throw conflict(meta.version);
-  if (operation !== "delete" && meta.parent_deleted_at !== null) throw invalidParent();
-  if (operation === "restore" && meta.deleted_at === null) {
-    throw new ApiError(409, "DRAMA_CONTENT_NOT_DELETED", "Drama content is already active.");
-  }
-  if (operation !== "restore" && meta.deleted_at !== null) throw notFound();
+export async function getBilingualDramaContent(env: Store, id: string) {
+  const parent = await getParent(env, id);
+  if (parent.deleted_at) throw invalidParent();
+  const [th, en] = await Promise.all(languages.map((language) => read(env, parent, { drama_trailer_id: id, language })));
+  return { drama_trailer_id: id, complete: !!th && !!en, availability: { th: !!th, en: !!en }, documents: { th, en } };
+}
 
-  const { id: _id, ...current } = previous;
-  const next = operation === "update" ? { ...current, ...change.patch } : current;
-  if (operation !== "delete") {
-    const merged = dramaContentInput.safeParse(next);
-    if (!merged.success) {
-      throw new ApiError(400, "VALIDATION_ERROR", "Drama content validation failed.", zodErrorDetails(merged.error));
+export async function checkDuplicateDramaContent(env: Store, identity: DramaContentIdentity) {
+  const parent = await getParent(env, identity.drama_trailer_id);
+  const duplicate = !!await bucket(env).head(objectKey(parent, identity));
+  return { ...identity, duplicate, ...(duplicate && {
+    conflict: { code: "DUPLICATE_DRAMA_CONTENT" as const, message: duplicateMessage },
+  }) };
+}
+
+export async function hasDramaContent(env: Store, parent: Pick<Parent, "drama_trailer_id" | "year">) {
+  const { drama_trailer_id, year } = parent;
+  const objects = await Promise.all(languages.map((language) => bucket(env).head(objectKey(
+    { drama_trailer_id, year, deleted_at: null, song_id: null }, { drama_trailer_id, language },
+  ))));
+  return objects.some(Boolean);
+}
+
+function artistTag(value: string | null) {
+  return value && `#${value.replace(/[\s\p{White_Space}#]+/gu, "")}`.normalize("NFC").toLowerCase();
+}
+
+async function validateContent(env: Store, parent: Parent, content: DramaContent) {
+  const result = dramaContentInput.safeParse(content);
+  if (!result.success) {
+    throw new ApiError(400, "VALIDATION_ERROR", "Drama content validation failed.", zodErrorDetails(result.error));
+  }
+  if (parent.song_id) {
+    const artist = await env.DB.prepare(`SELECT json_extract(p.th_info, '$.nickname') AS th,
+      json_extract(p.en_info, '$.nickname') AS en FROM songs s JOIN population p ON p.people_id = s.people_id
+      WHERE s.song_id = ?`).bind(parent.song_id).first<{ th: string | null; en: string | null }>();
+    const aliases = new Set([artistTag(artist?.th ?? null), artistTag(artist?.en ?? null)]);
+    const tags = publicationTags(result.data);
+    if (![tags.website, tags.short_video].every((set) => set.some((tag) => aliases.has(artistTag(tag))))) {
+      throw new ApiError(400, "MISSING_SOUNDTRACK_ARTIST_TAG", "Include a soundtrack artist nickname hashtag in both publication sets.");
     }
   }
-  const now = nowIso();
-  const bindings = [now, identity.drama_trailer_id, identity.language, expectedVersion];
-  const guard = `WHERE ${identityWhere} AND c.version = ?
-    AND c.deleted_at IS ${operation === "restore" ? "NOT " : ""}NULL`;
-  const write = operation === "update"
-    ? db.prepare(`UPDATE drama_contents AS c SET quote = ?, long_story = ?, short_story = ?, pinned_comment = ?,
-        tags = ?, tags_short = ?, tags_mandatory = ?, search_key = ?, updated_at = ?, version = version + 1 ${guard}`)
-      .bind(...values(next), ...bindings)
-    : db.prepare(`UPDATE drama_contents AS c SET deleted_at = ?, updated_at = ?, version = version + 1 ${guard}`)
-      .bind(operation === "delete" ? now : null, ...bindings);
-  const changedFields = operation === "update"
-    ? (Object.keys(change.patch) as (keyof DramaContentPatch)[])
-      .filter((key) => JSON.stringify(current[key]) !== JSON.stringify(next[key]))
-    : ["deleted_at"];
-  try {
-    const [result, , selected] = await db.batch<Row>([
-      write, audit(db, operation, next, now, previous, changedFields), select(db, identity, true),
-    ]);
-    const row = selected.results[0];
-    if (!row) throw notFound();
-    if (result.meta.changes !== 1) throw conflict(row.version);
-    return fromRow(row);
-  } catch (error) {
-    handleWriteError(error);
-  }
+  return result.data;
 }
 
-export async function listDramaContents(db: D1Database, query: DramaContentQuery) {
-  const conditions = [query.include_deleted ? "1 = 1" : active];
-  const bindings: string[] = [];
-  for (const field of ["drama_trailer_id", "language"] as const) {
-    const value = query[field];
-    if (value === undefined) continue;
-    conditions.push(`c.${field} = ?`);
-    bindings.push(value);
+function serialize(content: DramaContent) {
+  const text = `${JSON.stringify(content, null, 2)}\n`;
+  if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
+    throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Serialized Drama Contents JSON is too large.");
   }
-  if ("q" in query) {
-    conditions.push("instr(c.search_key, ?) > 0");
-    bindings.push(searchKey(query.q));
+  return text;
+}
+
+async function persist(env: Store, parent: Parent, content: DramaContent, deleted: string | null, previous?: R2Object) {
+  const storage = bucket(env);
+  const identity = { drama_trailer_id: content.drama_trailer_id, language: content.language };
+  const key = objectKey(parent, identity);
+  const text = serialize(content);
+  const saved = await storage.put(key, text, {
+    onlyIf: previous ? { etagMatches: previous.etag } : new Headers({ "If-None-Match": "*" }),
+    httpMetadata: { contentType },
+    customMetadata: deleted ? { deleted_at: deleted } : {},
+  });
+  if (!saved) {
+    if (previous) throw conflict(await storage.head(key));
+    throw new ApiError(409, "DUPLICATE_DRAMA_CONTENT", duplicateMessage);
   }
-  const scope = `${from} WHERE ${conditions.join(" AND ")}`;
-  const direction = query.order === "desc" ? "DESC" : "ASC";
-  const { page, limit } = query;
-  const [count, rows] = await db.batch<Row | { total: number }>([
-    db.prepare(`SELECT COUNT(*) AS total ${scope}`).bind(...bindings),
-    db.prepare(`SELECT ${selected} ${scope} ORDER BY c.${query.sort} ${direction}, c.id ${direction} LIMIT ? OFFSET ?`)
-      .bind(...bindings, limit, (page - 1) * limit),
-  ]);
-  const total = (count.results[0] as { total: number }).total;
+  const verified = await storage.get(key);
+  if (!verified) throw integrityError();
+  if (verified.version !== saved.version || verified.etag !== saved.etag || verified.size !== saved.size
+      || verified.httpMetadata?.contentType !== contentType || deletedAt(verified) !== deleted) {
+    await verified.body.cancel();
+    throw integrityError();
+  }
+  return toRecord(verified, parent, identity, text);
+}
+
+async function prepareCreate(env: Store, content: DramaContent) {
+  const parent = await getParent(env, content.drama_trailer_id);
+  if (parent.deleted_at) throw invalidParent();
+  return { parent, content: await validateContent(env, parent, content) };
+}
+
+export async function validateDramaContentDraft(env: Store, draft: DramaContent) {
+  bucket(env);
+  const { parent, content } = await prepareCreate(env, draft);
+  const { drama_trailer_id, language } = content;
+  serialize(content);
+  return { drama_trailer_id, language, object_key: objectKey(parent, { drama_trailer_id, language }), valid: true };
+}
+
+// Called only from the per-trailer coordinator.
+export async function createDramaContent(env: Store, draft: DramaContent) {
+  const { parent, content } = await prepareCreate(env, draft);
+  return persist(env, parent, content, null);
+}
+
+export async function changeDramaContent(env: Store, identity: DramaContentIdentity, expected: string, change: ContentChange) {
+  const parent = await getParent(env, identity.drama_trailer_id);
+  if (parent.deleted_at && change.operation !== "delete") throw invalidParent();
+  const key = objectKey(parent, identity);
+  const current = await bucket(env).get(key);
+  if (!current) throw notFound();
+  const record = await toRecord(current, parent, identity);
+  if (writeTag(current) !== expected) throw conflict(current);
+  const { operation } = change;
+  if (operation === "restore" && !deletedAt(current)) {
+    throw new ApiError(409, "DRAMA_CONTENT_NOT_DELETED", "Drama content is already active.");
+  }
+  if (operation !== "restore" && deletedAt(current)) throw notFound();
+
+  const previous = record.drama_content;
+  const next = operation === "replace" ? change.content : operation === "update" ? { ...previous, ...change.patch } : previous;
+  if (next.drama_trailer_id !== identity.drama_trailer_id || next.language !== identity.language) {
+    throw new ApiError(400, "DRAMA_CONTENT_IDENTITY_MISMATCH", "The document identity must match the requested identity.");
+  }
+  return persist(env, parent, operation === "delete" ? previous : await validateContent(env, parent, next),
+    operation === "delete" ? nowIso() : null, current);
+}
+
+type Listed = { parent: Parent; identity: DramaContentIdentity; object: R2Object };
+
+async function inventory(env: Store, id?: string) {
+  const storage = bucket(env);
+  const parents = id ? [await getParent(env, id)] :
+    (await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers LIMIT 10001`).all<Parent>()).results;
+  if (parents.length > 10000) throw inventoryLimit();
+  const byKey = new Map(parents.flatMap((parent) => languages.map((language) => {
+    const identity = { drama_trailer_id: parent.drama_trailer_id, language };
+    return [objectKey(parent, identity), { parent, identity }] as const;
+  })));
+  const documents: Listed[] = [];
+  let cursor: string | undefined;
+  const scope = id ? `${prefix}${parents[0].year + 543}/${id}/` : prefix;
+  for (let page = 0; page < 30; page += 1) {
+    const result: R2Objects = await storage.list({ prefix: scope, cursor, include: ["customMetadata"] });
+    for (const object of result.objects) {
+      const match = byKey.get(object.key);
+      if (match) documents.push({ ...match, object });
+    }
+    if (!result.truncated) return { parents, documents };
+    cursor = result.cursor;
+  }
+  throw inventoryLimit();
+}
+
+function inventoryLimit() {
+  return new ApiError(503, "DRAMA_CONTENT_INVENTORY_LIMIT", "The inventory exceeds the request limit. Filter by trailer where supported.");
+}
+
+export async function listDramaContents(env: Store, query: DramaContentQuery) {
+  const { documents } = await inventory(env, query.drama_trailer_id);
+  const { language, include_deleted, page, limit, sort, order } = query;
+  const rows = documents.filter(({ identity, object, parent }) =>
+    (!language || identity.language === language) && (include_deleted || (!deletedAt(object) && !parent.deleted_at)));
+  const value = (row: Listed) => sort === "uploaded_at" ? row.object.uploaded.toISOString() : row.identity[sort];
+  const direction = order === "desc" ? -1 : 1;
+  rows.sort((left, right) => direction * (value(left).localeCompare(value(right)) || left.object.key.localeCompare(right.object.key)));
+  const requested = rows.slice((page - 1) * limit, page * limit);
+  if (requested.reduce((bytes, { object }) => bytes + object.size, 0) > 5 * 1024 * 1024) {
+    throw new ApiError(413, "RESULT_TOO_LARGE", "Use a smaller page limit.");
+  }
+  const data = await Promise.all(requested
+    .map(({ parent, identity }) => read(env, parent, identity, include_deleted)));
+  return { data: data.filter((item) => item !== null), pagination: { page, limit, total: rows.length, total_pages: Math.ceil(rows.length / limit) } };
+}
+
+export async function getDramaContentStatistics(env: Store) {
+  const { parents, documents } = await inventory(env);
+  const active = documents.filter(({ parent, object }) => !parent.deleted_at && !deletedAt(object));
+  const deleted = documents.filter(({ object }) => deletedAt(object)).length;
+  const th = new Set(active.filter(({ identity }) => identity.language === "th").map(({ identity }) => identity.drama_trailer_id));
+  const en = new Set(active.filter(({ identity }) => identity.language === "en").map(({ identity }) => identity.drama_trailer_id));
+  const withContent = new Set([...th, ...en]).size;
   return {
-    data: (rows.results as Row[]).map(fromRow),
-    pagination: { page, limit, total, total_pages: Math.ceil(total / limit) },
-    ...("q" in query ? { query: { q: query.q } } : {}),
+    total: documents.length, active: active.length, deleted, hidden_by_deleted_parent: documents.length - active.length - deleted,
+    by_language: languages.map((language) => ({ language, count: (language === "th" ? th : en).size })),
+    coverage: {
+      trailers_with_content: withContent,
+      trailers_with_thai_content: th.size,
+      trailers_with_english_content: en.size,
+      trailers_with_both_languages: th.size + en.size - withContent,
+      active_trailers_without_content: parents.filter((parent) => !parent.deleted_at).length - withContent,
+    },
   };
-}
-
-export async function getDramaContentStatistics(db: D1Database) {
-  const [totals, languages, coverage] = await db.batch<Record<string, number | string>>([
-    db.prepare(`SELECT COUNT(*) AS total, COUNT(c.deleted_at) AS deleted,
-      COUNT(*) FILTER (WHERE ${active}) AS active,
-      COUNT(*) FILTER (WHERE c.deleted_at IS NULL AND t.deleted_at IS NOT NULL) AS hidden_by_deleted_parent ${from}`),
-    db.prepare(`SELECT c.language, COUNT(*) AS count ${from} WHERE ${active} GROUP BY c.language ORDER BY c.language`),
-    db.prepare(`WITH per_trailer AS (
-      SELECT COUNT(c.id) AS content_count,
-        COUNT(c.id) FILTER (WHERE c.language = 'th') AS thai,
-        COUNT(c.id) FILTER (WHERE c.language = 'en') AS english
-      FROM drama_trailers AS t LEFT JOIN drama_contents AS c
-        ON c.drama_trailer_id = t.drama_trailer_id AND c.deleted_at IS NULL
-      WHERE t.deleted_at IS NULL GROUP BY t.drama_trailer_id
-    )
-    SELECT COUNT(*) FILTER (WHERE content_count > 0) AS trailers_with_content,
-      COUNT(*) FILTER (WHERE thai > 0) AS trailers_with_thai_content,
-      COUNT(*) FILTER (WHERE english > 0) AS trailers_with_english_content,
-      COUNT(*) FILTER (WHERE thai > 0 AND english > 0) AS trailers_with_both_languages,
-      COUNT(*) FILTER (WHERE content_count = 0) AS active_trailers_without_content
-    FROM per_trailer`),
-  ]);
-  return { ...totals.results[0], by_language: languages.results, coverage: coverage.results[0] };
 }

@@ -1,63 +1,85 @@
-import { Hono } from "hono";
-import { parseJsonBody, parseParams, parseQuery, readExpectedVersion, setRecordHeaders } from "../lib/http";
+import { Hono, type Context } from "hono";
+import { z } from "zod";
+import { ApiError } from "../lib/errors";
+import { parseJsonBody, parseParams, parseQuery } from "../lib/http";
 import {
-  dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPatch, dramaContentSearch,
+  dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPatch, dramaContentWriteTag,
 } from "../schemas/drama-content.schema";
-import { getPersonQuerySchema } from "../schemas/query.schema";
+import { dramaTrailerIdInput } from "../schemas/drama-trailer.schema";
+import { booleanQuerySchema, getPersonQuerySchema } from "../schemas/query.schema";
 import {
-  changeDramaContent, checkDuplicateDramaContent, createDramaContent,
-  getDramaContent, getDramaContentStatistics, listDramaContents,
+  checkDuplicateDramaContent, getBilingualDramaContent, getDramaContent, getDramaContentStatistics,
+  listDramaContents, validateDramaContentDraft, type ContentChange,
 } from "../services/drama-content.service";
+import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import type { AppContext } from "../types/env";
 
 export const dramaContentPath = "/v1/drama/contents";
+export const dramaContentAlias = "/v1/drama/drama_contents";
 export const dramaContentRoutes = new Hono<AppContext>();
+export const dramaContentAliasRoutes = new Hono<AppContext>();
 const item = "/:drama_trailer_id/:language";
+const createQuery = z.strictObject({ validate_only: booleanQuerySchema });
 
-dramaContentRoutes.get("/", async (c) => c.json(await listDramaContents(c.env.DB, parseQuery(c, dramaContentList))));
-dramaContentRoutes.get("/search", async (c) => c.json(await listDramaContents(c.env.DB, parseQuery(c, dramaContentSearch))));
-dramaContentRoutes.get("/statistics", async (c) => c.json({ data: await getDramaContentStatistics(c.env.DB) }));
+function expectedTag(c: Context<AppContext>) {
+  const header = c.req.header("If-Match");
+  if (!header) throw new ApiError(428, "PRECONDITION_REQUIRED", "Send the current write ETag in If-Match.");
+  const parsed = dramaContentWriteTag.safeParse(header);
+  if (!parsed.success) throw new ApiError(400, "INVALID_ETAG", "If-Match must contain one strong write ETag.");
+  return parsed.data;
+}
 
-dramaContentRoutes.post("/check-duplicate", async (c) => {
-  const identity = await parseJsonBody(c, dramaContentIdentity);
-  return c.json({ data: await checkDuplicateDramaContent(c.env.DB, identity) });
-});
-
-dramaContentRoutes.post("/", async (c) => {
-  const data = await createDramaContent(c.env.DB, await parseJsonBody(c, dramaContentInput));
-  const { drama_trailer_id, language } = data.drama_content;
-  setRecordHeaders(c, data.meta.version);
-  c.header("Location", `${dramaContentPath}/${encodeURIComponent(drama_trailer_id)}/${language}`);
+async function create(c: Context<AppContext>, routeLanguage?: string) {
+  const content = await parseJsonBody(c, dramaContentInput);
+  if (routeLanguage !== undefined && routeLanguage !== content.language) {
+    throw new ApiError(400, "DRAMA_CONTENT_IDENTITY_MISMATCH", "The requested language must match the document language.");
+  }
+  if (parseQuery(c, createQuery).validate_only) {
+    return c.json({ data: await validateDramaContentDraft(c.env, content) });
+  }
+  const { drama_trailer_id, language } = content;
+  const data = await unwrapDramaWrite(dramaWriter(c.env, drama_trailer_id).createContent(content));
+  c.header("ETag", data.meta.write_etag);
+  c.header("Location", `${dramaContentPath}/${drama_trailer_id}/${language}`);
   return c.json({ data }, 201);
+}
+
+async function change(c: Context<AppContext>, operation: ContentChange["operation"]) {
+  const identity = parseParams(c, dramaContentIdentity);
+  const tag = expectedTag(c);
+  const change: ContentChange = operation === "update" ? { operation, patch: await parseJsonBody(c, dramaContentPatch) }
+    : operation === "replace" ? { operation, content: await parseJsonBody(c, dramaContentInput) }
+    : { operation };
+  const data = await unwrapDramaWrite(dramaWriter(c.env, identity.drama_trailer_id).changeContent(identity, tag, change));
+  c.header("ETag", data.meta.write_etag);
+  return c.json({ data });
+}
+
+dramaContentRoutes.get("/", async (c) => c.json(await listDramaContents(c.env, parseQuery(c, dramaContentList))));
+dramaContentRoutes.get("/search", () => {
+  throw new ApiError(410, "DRAMA_CONTENT_SEARCH_RETIRED", "Full-text search is no longer supported. List by trailer or language.");
 });
+dramaContentRoutes.get("/statistics", async (c) => c.json({ data: await getDramaContentStatistics(c.env) }));
+dramaContentRoutes.post("/check-duplicate", async (c) => c.json({
+  data: await checkDuplicateDramaContent(c.env, await parseJsonBody(c, dramaContentIdentity)),
+}));
+
+dramaContentRoutes.post("/", (c) => create(c));
+dramaContentRoutes.post("/:language", (c) => create(c, c.req.param("language")));
+dramaContentAliasRoutes.post("/:language", (c) => create(c, c.req.param("language")));
 
 dramaContentRoutes.get(item, async (c) => {
   const identity = parseParams(c, dramaContentIdentity);
   const { include_deleted } = parseQuery(c, getPersonQuerySchema);
-  const data = await getDramaContent(c.env.DB, identity, include_deleted);
-  setRecordHeaders(c, data.meta.version);
+  const data = await getDramaContent(c.env, identity, include_deleted);
+  c.header("ETag", data.meta.write_etag);
   return c.json({ data });
 });
-
-dramaContentRoutes.patch(item, async (c) => {
-  const identity = parseParams(c, dramaContentIdentity);
-  const version = readExpectedVersion(c);
-  const patch = await parseJsonBody(c, dramaContentPatch);
-  const data = await changeDramaContent(c.env.DB, identity, version, { operation: "update", patch });
-  setRecordHeaders(c, data.meta.version);
-  return c.json({ data });
+dramaContentRoutes.get("/:drama_trailer_id", async (c) => {
+  const { drama_trailer_id } = parseParams(c, dramaTrailerIdInput);
+  return c.json({ data: await getBilingualDramaContent(c.env, drama_trailer_id) });
 });
-
-dramaContentRoutes.delete(item, async (c) => {
-  const identity = parseParams(c, dramaContentIdentity);
-  const data = await changeDramaContent(c.env.DB, identity, readExpectedVersion(c), { operation: "delete" });
-  setRecordHeaders(c, data.meta.version);
-  return c.json({ data });
-});
-
-dramaContentRoutes.post(`${item}/restore`, async (c) => {
-  const identity = parseParams(c, dramaContentIdentity);
-  const data = await changeDramaContent(c.env.DB, identity, readExpectedVersion(c), { operation: "restore" });
-  setRecordHeaders(c, data.meta.version);
-  return c.json({ data });
-});
+dramaContentRoutes.put(item, (c) => change(c, "replace"));
+dramaContentRoutes.patch(item, (c) => change(c, "update"));
+dramaContentRoutes.delete(item, (c) => change(c, "delete"));
+dramaContentRoutes.post(`${item}/restore`, (c) => change(c, "restore"));
