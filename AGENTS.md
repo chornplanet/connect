@@ -15,6 +15,7 @@
 - D1 is the only people registry. Write through REST or MCP to preserve record versions and the change log. Do not add a checked-in registry or JSON import path.
 - Keep roles extensible: validate the slug format without enumerating role values.
 - Songs reference `population.people_id`. Create and change songs through REST or MCP so D1 records each version in `song_change_log`.
+- Drama Trailers reference existing Drama cast and catalog songs. Write through REST or MCP to keep cast order, versions, and `drama_trailer_change_log` consistent.
 
 ## Production
 

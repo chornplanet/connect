@@ -6,6 +6,7 @@ import { authorizationServer } from "../src/mcp/auth";
 import peopleSeed from "./fixtures/people.seed.json";
 import { api, personPayload } from "./helpers";
 import { songPayload } from "./song-helpers";
+import afterTheRain from "./fixtures/after-the-rain.json";
 
 const origin = "https://api.test";
 const resource = `${origin}/mcp`;
@@ -268,7 +269,7 @@ describe("People MCP", () => {
     expect(await denied.json()).toMatchObject({ error: "invalid_grant" });
   });
 
-  it("negotiates legacy Streamable HTTP and discovers People and Songs tools", async () => {
+  it("negotiates legacy Streamable HTTP and discovers People, Songs, and Drama Trailer tools", async () => {
     const initialize = await rpc("initialize", {
       protocolVersion: "2025-11-25", capabilities: {}, clientInfo,
     }, writer);
@@ -284,10 +285,11 @@ describe("People MCP", () => {
 
     const { result } = await responseBody(await rpc("tools/list", {}, writer));
     expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
-      "assign_person_to_project", "check_duplicate_person", "check_duplicate_song", "create_person",
-      "create_song", "delete_song", "get_available_people", "get_person", "get_population_statistics",
-      "get_song", "get_song_statistics", "list_people", "list_songs", "restore_song", "search_people",
-      "search_songs", "update_person", "update_song",
+      "assign_person_to_project", "check_duplicate_drama_trailer", "check_duplicate_person", "check_duplicate_song",
+      "create_drama_trailer", "create_person", "create_song", "delete_drama_trailer", "delete_song",
+      "get_available_people", "get_drama_trailer", "get_drama_trailer_statistics", "get_person", "get_population_statistics",
+      "get_song", "get_song_statistics", "list_drama_trailers", "list_people", "list_songs", "restore_drama_trailer",
+      "restore_song", "search_drama_trailers", "search_people", "search_songs", "update_drama_trailer", "update_person", "update_song",
     ]);
     expect(result.tools).toContainEqual(expect.objectContaining({
       name: "update_person",
@@ -302,7 +304,7 @@ describe("People MCP", () => {
     const discovery = await responseBody(await rpc("server/discover", {}, writer, true));
     expect(discovery.result).toBeDefined();
     const list = await responseBody(await rpc("tools/list", {}, writer, true));
-    expect(list.result.tools).toHaveLength(18);
+    expect(list.result.tools).toHaveLength(27);
     const result = await responseBody(await rpc("tools/call", {
       name: "get_population_statistics", arguments: {},
     }, reader, true));
@@ -377,12 +379,14 @@ describe("People MCP", () => {
 
   it("keeps read-only calls separate from writes", async () => {
     const catalog = await responseBody(await rpc("tools/list", {}, dot));
-    expect(catalog.result.tools).toHaveLength(11);
+    expect(catalog.result.tools).toHaveLength(16);
     expect(catalog.result.tools.every((tool: { annotations: { readOnlyHint: boolean } }) =>
       tool.annotations.readOnlyHint)).toBe(true);
     const person = personPayload("Denied", { people_id: "denied-person" });
     const peopleId = peopleSeed[0].people_id;
     const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    const { id: _id, ...reference } = afterTheRain;
+    const drama_trailer_id = "denied-trailer";
     const cases = [
       ["create_person", { person }],
       ["update_person", { people_id: peopleId, version: current.meta.version, patch: { age: 99 } }],
@@ -391,6 +395,10 @@ describe("People MCP", () => {
       ["update_song", { song_id: "denied-song", version: 1, patch: { theme: null } }],
       ["delete_song", { song_id: "denied-song", version: 1 }],
       ["restore_song", { song_id: "denied-song", version: 1 }],
+      ["create_drama_trailer", { drama_trailer: { ...reference, drama_trailer_id } }],
+      ["update_drama_trailer", { drama_trailer_id, version: 1, patch: { is_web: false } }],
+      ["delete_drama_trailer", { drama_trailer_id, version: 1 }],
+      ["restore_drama_trailer", { drama_trailer_id, version: 1 }],
     ] as const;
     for (const [name, args] of cases) {
       const dotResult = await call(name, args, dot);
@@ -405,6 +413,37 @@ describe("People MCP", () => {
     expect((await changesFor("denied-person")).results).toEqual([]);
     expect((await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data).toEqual(current);
     expect((await changesFor(peopleId)).results).toEqual([{ operation: "create", version: 1 }]);
+  });
+
+  it("shares Drama Trailer data and write checks across REST and MCP", async () => {
+    const { id: _id, ...reference } = afterTheRain;
+    const drama_trailer_id = "mcp-drama";
+    const drama_trailer = {
+      ...reference,
+      drama_trailer_id,
+      people_id: [peopleSeed.find((person) => person.is_drama)!.people_id],
+      status: "draft",
+      soundtrack: { song_id: null, music_version: null, selection_reason: null, matching_lyrics: [] },
+    };
+    const args = { drama_trailer_id };
+    expect((await call("check_duplicate_drama_trailer", args, dot)).result.structuredContent.data.duplicate).toBe(false);
+    const created = (await call("create_drama_trailer", { drama_trailer })).result.structuredContent;
+    expect(created.data).toMatchObject({ drama_trailer, meta: { version: 1 } });
+    const path = `/api/drama/trailers/${drama_trailer_id}`;
+    expect(await (await api(path)).json()).toEqual(created);
+    expect((await call("get_drama_trailer", args, dot)).result.structuredContent).toEqual(created);
+    expect((await call("list_drama_trailers", { is_web: true }, dot)).result.structuredContent.data).toContainEqual(created.data);
+    expect((await call("search_drama_trailers", { q: "หลังฝน", is_tiktok: true }, dot)).result.structuredContent.data)
+      .toContainEqual(created.data);
+    expect((await call("update_drama_trailer", { ...args, version: 1, patch: { is_web: false } })).result.structuredContent.data)
+      .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true }, meta: { version: 2 } });
+    expect((await call("delete_drama_trailer", { ...args, version: 1 })).result.structuredContent.error)
+      .toMatchObject({ code: "VERSION_CONFLICT", details: { current_version: 2 } });
+    expect((await call("delete_drama_trailer", { ...args, version: 2 })).result.structuredContent.data.meta.deleted_at).not.toBeNull();
+    expect((await call("restore_drama_trailer", { ...args, version: 3 })).result.structuredContent.data.meta)
+      .toMatchObject({ version: 4, deleted_at: null });
+    const restStats = await (await api("/api/drama/trailers/statistics")).json();
+    expect((await call("get_drama_trailer_statistics", {}, dot)).result.structuredContent).toEqual(restStats);
   });
 
   it("creates, queries and versions songs using both MCP and REST", async () => {

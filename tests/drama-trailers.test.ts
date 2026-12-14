@@ -1,0 +1,180 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vitest";
+import reference from "./fixtures/after-the-rain.json";
+import peopleSeed from "./fixtures/people.seed.json";
+import { api, createPerson, jsonBody } from "./helpers";
+import { songPayload } from "./song-helpers";
+
+const base = "/api/drama/trailers";
+const { id: _placeholder, ...trailer } = reference;
+const item = `${base}/${trailer.drama_trailer_id}`;
+const { song_id } = trailer.soundtrack;
+const unselected = { song_id: null, music_version: null, selection_reason: null, matching_lyrics: [] };
+
+function patch(path: string, version: number, fields: object) {
+  return api(path, { ...jsonBody(fields), method: "PATCH", headers: { "If-Match": `"${version}"` } });
+}
+
+describe("Drama Trailers", () => {
+  beforeAll(async () => {
+    // Stand-in records with the exact reference keys in isolated local storage.
+    for (const people_id of trailer.people_id) {
+      const created = await createPerson(people_id, { people_id, is_drama: true });
+      expect(created.response.status).toBe(201);
+    }
+    expect((await api("/v1/songs", jsonBody(songPayload(song_id as string, {
+      versions: ["Emotional Pop"],
+    })))).status).toBe(201);
+  });
+
+  it("round-trips the produced reference, searches it, and preserves existing People and Songs", async () => {
+    const peopleBefore = await (await api("/v1/people/changes")).json();
+    const songsBefore = await (await api("/v1/songs/statistics")).json();
+    const created = await api(base, jsonBody(trailer));
+    expect(created.status).toBe(201);
+    expect(created.headers.get("Location")).toBe(item);
+    expect(created.headers.get("ETag")).toBe('"1"');
+    const record = await created.json<{ data: { drama_trailer: typeof trailer & { id: number }; meta: { version: number } } }>();
+    expect(record.data.drama_trailer).toEqual({ ...trailer, id: expect.any(Number) });
+    expect(record.data.drama_trailer.id).toBeGreaterThan(0);
+    expect(await (await api(item)).json()).toEqual(record);
+
+    const duplicate = await api(`${base}/check-duplicate`, jsonBody({ drama_trailer_id: trailer.drama_trailer_id }));
+    expect(await duplicate.json()).toMatchObject({ data: { duplicate: true, conflict: { code: "DUPLICATE_DRAMA_TRAILER_ID" } } });
+    expect((await api(base, jsonBody(trailer))).status).toBe(409);
+    for (const q of ["หลังฝน", "AFTER   THE RAIN", "after-the-rain", "natural-disaster", "flood-recovery",
+      "นักท่องเที่ยว", "ผู้ประกอบการรายย่อย", "ภรรยาวัย"]) {
+      expect(await (await api(`${base}/search?${new URLSearchParams({ q, is_youtube: "true", is_web: "true" })}`)).json())
+        .toMatchObject({ data: [record.data], pagination: { total: 1 }, query: { q } });
+    }
+    expect(await (await api(`${base}?year=2026&month=12&category=natural-disaster&sub_category=flood-recovery&genre=social-drama&people_id=phak-phakathon&status=published&is_tiktok=true&limit=1&page=1`)).json())
+      .toMatchObject({ data: [record.data], pagination: { page: 1, limit: 1, total: 1, total_pages: 1 } });
+    expect(await (await api(`${base}?people_id=phak-phakathon&limit=1&page=2`)).json()).toMatchObject({ data: [] });
+    expect(await (await api(`${base}/search?q=after&is_tiktok=false`)).json()).toMatchObject({ data: [] });
+    expect(await (await api("/v1/people/changes")).json()).toEqual(peopleBefore);
+    expect(await (await api("/v1/songs/statistics")).json()).toEqual(songsBefore);
+  });
+
+  it("keeps flags independent, replaces cast atomically, and enforces consistent versions and statistics", async () => {
+    const path = `${base}/versioned-drama`;
+    const { is_youtube: _youtube, is_tiktok: _tiktok, is_web: _web, ...withoutFlags } = trailer;
+    const created = await api(base, jsonBody({ ...withoutFlags, drama_trailer_id: "versioned-drama", status: "produced" }));
+    expect(await created.json()).toMatchObject({ data: { drama_trailer: {
+      status: "produced", is_youtube: false, is_tiktok: false, is_web: false,
+    } } });
+    const reversed = [...trailer.people_id].reverse();
+    const failed = await patch(path, 1, { people_id: [reversed[0], "missing-cast"], is_youtube: true });
+    expect(await failed.json()).toMatchObject({ error: { code: "INVALID_DRAMA_CAST" } });
+    expect(await (await api(path)).json()).toMatchObject({ data: {
+      drama_trailer: { people_id: trailer.people_id, is_youtube: false }, meta: { version: 1 },
+    } });
+    expect((await api(path, { method: "DELETE" })).status).toBe(428);
+    expect((await patch(path, 1, { drama_trailer_id: "changed-id" })).status).toBe(400);
+    const attempts = await Promise.all([
+      patch(path, 1, { people_id: reversed, status: "published", is_youtube: true }),
+      patch(path, 1, { people_id: reversed, status: "published", is_tiktok: true }),
+    ]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const winner = await attempts.find(({ status }) => status === 200)!.json<{ data: { drama_trailer: typeof trailer } }>();
+    const flags = winner.data.drama_trailer;
+    expect(flags.people_id).toEqual(reversed);
+    expect(Number(flags.is_youtube) + Number(flags.is_tiktok)).toBe(1);
+    expect(flags.is_web).toBe(false);
+    expect(await attempts.find(({ status }) => status === 409)!.json()).toMatchObject({
+      error: { code: "VERSION_CONFLICT", details: { current_version: 2 } },
+    });
+
+    const beforeDelete = await (await api(`${base}/statistics`)).json();
+    const before = (beforeDelete as { data: { active: number; total: number; deleted: number; publication: Record<string, number> } }).data;
+    expect((await api(`${path}?version=2`, { method: "DELETE" })).status).toBe(200);
+    expect((await api(path)).status).toBe(404);
+    expect(await (await api(`${base}/statistics`)).json()).toMatchObject({ data: {
+      active: before.active - 1, total: before.total, deleted: before.deleted + 1,
+      publication: { youtube: before.publication.youtube - Number(flags.is_youtube),
+        tiktok: before.publication.tiktok - Number(flags.is_tiktok), web: before.publication.web,
+        any_channel: before.publication.any_channel - 1, all_channels: before.publication.all_channels },
+    } });
+    expect(await (await api(`${path}?include_deleted=true`)).json()).toMatchObject({ data: { meta: { version: 3 } } });
+    expect((await api(`${path}/restore?version=2`, { method: "POST" })).status).toBe(409);
+    expect((await api(`${path}/restore?version=3`, { method: "POST" })).status).toBe(200);
+    expect(await (await api(`${base}/statistics`)).json()).toEqual(beforeDelete);
+    const log = await env.DB.prepare(`SELECT operation, version FROM drama_trailer_change_log
+      WHERE drama_trailer_id = ? ORDER BY version`).bind("versioned-drama").all();
+    expect(log.results).toEqual(["create", "update", "delete", "restore"].map((operation, index) => ({ operation, version: index + 1 })));
+  });
+
+  it.each([
+    { id: null },
+    { month: 13 },
+    { year: 0 },
+    { is_web: "true" },
+    { status: "released" },
+    { people_id: [trailer.people_id[0], trailer.people_id[0]] },
+    { people_id: [peopleSeed.find((person) => !person.is_drama)!.people_id] },
+    { original_news_source: { ...trailer.original_news_source, link: "file:///source" } },
+    { original_news_source: { ...trailer.original_news_source, published_date: "2026-02-29" } },
+    { original_news_source: { ...trailer.original_news_source, event_date: "2026-12" } },
+    { storyboard: [] },
+    { storyboard: [trailer.storyboard[0], trailer.storyboard[0]] },
+    { storyboard: [trailer.storyboard[1]] },
+    { soundtrack: { ...trailer.soundtrack, song_id: "missing-song" } },
+    { soundtrack: { ...trailer.soundtrack, song_id: null } },
+    { soundtrack: { ...trailer.soundtrack, matching_lyrics: [{ section: "outro", image_numbers: [11], lyrics: "test" }] } },
+  ])("rejects invalid create fields %j", async (fields) => {
+    expect((await api(base, jsonBody({ ...trailer, drama_trailer_id: "invalid-drama", ...fields }))).status).toBe(400);
+    expect((await api(`${base}/invalid-drama`)).status).toBe(404);
+  });
+
+  it("checks merged scene references and supports a draft with an unselected song", async () => {
+    const path = `${base}/draft-drama`;
+    const created = await api(base, jsonBody({
+      ...trailer, drama_trailer_id: "draft-drama", status: "draft",
+      is_web: false, is_youtube: false, is_tiktok: false, soundtrack: unselected,
+    }));
+    expect(created.status).toBe(201);
+    expect((await patch(path, 1, { soundtrack: trailer.soundtrack })).status).toBe(200);
+    expect((await patch(path, 2, { storyboard: trailer.storyboard.slice(0, 1) })).status).toBe(400);
+    expect((await patch(path, 2, { storyboard: trailer.storyboard.slice(0, 1), soundtrack: unselected })).status).toBe(200);
+    expect(await (await api(`${base}/statistics`)).json()).toMatchObject({ data: {
+      by_year: expect.arrayContaining([{ year: 2026, count: expect.any(Number) }]),
+      by_month: expect.arrayContaining([{ month: 12, count: expect.any(Number) }]),
+      by_category: expect.arrayContaining([{ category: trailer.category, count: expect.any(Number) }]),
+      by_sub_category: expect.arrayContaining([{ sub_category: trailer.sub_category, count: expect.any(Number) }]),
+      by_status: expect.arrayContaining([{ status: "draft", count: expect.any(Number) }]),
+      publication: { no_channel: expect.any(Number) },
+    } });
+  });
+
+  it("keeps physical references restricted and blocks edits and restores with an inactive cast or song", async () => {
+    const people_id = "retiring-cast";
+    const temporarySong = "retiring-song";
+    const path = `${base}/retiring-drama`;
+    expect((await createPerson(people_id, { people_id, is_drama: true })).response.status).toBe(201);
+    expect((await api("/v1/songs", jsonBody(songPayload(temporarySong, { song_name: "Temporary soundtrack" })))).status).toBe(201);
+    expect((await api(base, jsonBody({
+      ...trailer, drama_trailer_id: "retiring-drama", people_id: [people_id],
+      soundtrack: { ...trailer.soundtrack, song_id: temporarySong },
+    }))).status).toBe(201);
+    await expect(env.DB.prepare("DELETE FROM population WHERE people_id = ?").bind(people_id).run()).rejects.toThrow(/foreign key/i);
+    await expect(env.DB.prepare("DELETE FROM songs WHERE song_id = ?").bind(temporarySong).run()).rejects.toThrow(/foreign key/i);
+    await expect(env.DB.prepare("UPDATE drama_trailers SET is_web = 2 WHERE drama_trailer_id = 'retiring-drama'").run())
+      .rejects.toThrow(/check constraint/i);
+    expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
+    expect((await api(`/v1/people/${people_id}?version=1`, { method: "DELETE" })).status).toBe(200);
+    expect((await patch(path, 1, { status: "archived" })).status).toBe(400);
+    expect((await api(`${path}?version=1`, { method: "DELETE" })).status).toBe(200);
+    expect(await (await api(`${path}/restore?version=2`, { method: "POST" })).json())
+      .toMatchObject({ error: { code: "INVALID_DRAMA_CAST" } });
+    expect((await api(`/v1/songs/${temporarySong}?version=1`, { method: "DELETE" })).status).toBe(200);
+    expect(await (await api(`${path}/restore?version=2`, { method: "POST" })).json())
+      .toMatchObject({ error: { code: "INVALID_SONG" } });
+  });
+
+  it("requires the existing REST credential on collection, item, and mutation routes", async () => {
+    for (const path of [base, item, `${base}/search`, `${base}/statistics`]) {
+      expect((await api(path, {}, null)).status).toBe(401);
+    }
+    expect((await api(base, jsonBody(trailer), "wrong-token")).status).toBe(401);
+    expect((await api(`${base}/check-duplicate`, jsonBody({ drama_trailer_id: "new-drama" }), null)).status).toBe(401);
+  });
+});

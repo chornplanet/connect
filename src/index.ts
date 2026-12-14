@@ -8,6 +8,7 @@ import { requestId } from "./lib/http";
 import { healthRoutes } from "./routes/health";
 import { peopleRoutes } from "./routes/people";
 import { songRoutes } from "./routes/songs";
+import { dramaTrailerPath, dramaTrailerRoutes } from "./routes/drama-trailers";
 import { mcpRoutes } from "./mcp";
 
 const app = new Hono<AppContext>();
@@ -26,6 +27,7 @@ app.use("/v1/*", requireBearer);
 app.route("/health", healthRoutes);
 app.route("/v1/people", peopleRoutes);
 app.route("/v1/songs", songRoutes);
+app.route(dramaTrailerPath, dramaTrailerRoutes);
 app.route("/", mcpRoutes);
 
 app.notFound((c) =>

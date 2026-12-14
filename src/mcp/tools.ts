@@ -3,6 +3,9 @@ import { z } from "zod";
 import { errorPayload, isApiError } from "../lib/errors";
 import { escapeLike, MAX_BODY_BYTES } from "../lib/http";
 import {
+  dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerMcpFilters, dramaTrailerPatch, dramaTrailerSearch,
+} from "../schemas/drama-trailer.schema";
+import {
   englishInfoSchema,
   gendercideSchema,
   patchPersonSchema,
@@ -30,6 +33,10 @@ import {
   updatePerson,
 } from "../services/people.service";
 import { changeSong, checkDuplicateSong, createSong, getSong, getSongStatistics, listSongs, searchSongs } from "../services/song.service";
+import {
+  changeDramaTrailer, checkDuplicateDramaTrailer, createDramaTrailer,
+  getDramaTrailer, getDramaTrailerStatistics, listDramaTrailers,
+} from "../services/drama-trailer.service";
 import { READ_SCOPE, WRITE_SCOPE } from "./auth";
 
 const projectSchema = z.enum(Object.keys(PROJECT_FLAGS) as (keyof typeof PROJECT_FLAGS)[]);
@@ -65,6 +72,7 @@ const songSearchInput = songSearchSchema.extend(pagination).refine(
   { path: ["q"], message: "Use a shorter search term (maximum 48 UTF-8 bytes after escaping)." },
 );
 const songVersion = z.strictObject({ song_id: songIdSchema, version });
+const dramaVersion = dramaTrailerIdInput.extend({ version });
 const duplicateInput = z.strictObject({
   people_id: peopleIdSchema.optional(),
   gendercide: gendercideSchema.optional(),
@@ -84,7 +92,7 @@ export function connectMcpServer(
   requestId: string,
 ) {
   const server = new McpServer({ name: "chorn-planet-connect", version: "1.0.0" }, {
-    instructions: "Read People and Songs from D1. Before a versioned write, fetch the record and use its meta.version. On VERSION_CONFLICT, fetch it again and review the change before retrying.",
+    instructions: "Read People, Songs, and Drama Trailers from D1. Before a versioned write, fetch the record and use its meta.version. On VERSION_CONFLICT, fetch it again and review the change before retrying.",
   });
 
   function register<Input>(
@@ -197,6 +205,33 @@ export function connectMcpServer(
     async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "delete" }) }), true);
   register("restore_song", "Restore a deleted song using its current version.", songVersion,
     async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "restore" }) }), true);
+
+  register("get_drama_trailer", "Get a Drama Trailer, its ordered cast, and the version needed for changes.",
+    dramaTrailerIdInput.extend({ include_deleted: optionalFlag }),
+    async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }));
+  register("list_drama_trailers", "List Drama Trailers by period, category, cast, status, or publication channels.",
+    dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query));
+  register("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, cast, or publication.",
+    dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query));
+  register("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
+    dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }));
+  register("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
+    z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }));
+  register("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast and an optional catalog song.",
+    z.strictObject({ drama_trailer: dramaTrailerInput }),
+    async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true);
+  register("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
+    dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
+      data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "update", patch }),
+    }), true);
+  register("delete_drama_trailer", "Fetch the trailer first, then soft-delete using its current version. Re-read and review on conflict.",
+    dramaVersion, async ({ drama_trailer_id, version }) => ({
+      data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "delete" }),
+    }), true);
+  register("restore_drama_trailer", "Fetch the deleted trailer with include_deleted=true before restoring. Re-read and review on conflict.",
+    dramaVersion, async ({ drama_trailer_id, version }) => ({
+      data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "restore" }),
+    }), true);
 
   return server;
 }

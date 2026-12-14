@@ -3,11 +3,11 @@ info:
   title: Chorn Planet Connect API
   version: 1.0.0
   description: |
-    REST API backed by Cloudflare D1 for Chorn Planet People and Songs.
+    REST API backed by Cloudflare D1 for Chorn Planet People, Songs, and Drama Trailers.
     D1 is the source of truth. Records are versioned, mutations are logged in the
     same transaction, and deletes are soft deletes.
 
-    All `/v1/*` endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
+    All `/v1/*` and Drama Trailer endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
     Responses are not cacheable.
 servers:
   - url: http://127.0.0.1:8787
@@ -19,8 +19,17 @@ tags:
   - name: People
   - name: Sync
   - name: Songs
+  - name: Drama Trailers
 components:
   responses:
+    DramaTrailerResult:
+      description: Drama Trailer and its record metadata.
+      headers: &dramaTrailerHeaders
+        ETag: { schema: { type: string } }
+        X-Record-Version: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/DramaTrailerResult" }
     SongResult:
       description: Song and its record metadata.
       headers:
@@ -42,6 +51,11 @@ components:
       type: http
       scheme: bearer
   parameters:
+    DramaTrailerId:
+      name: drama_trailer_id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/DramaTrailerId" }
     SongId:
       name: song_id
       in: path
@@ -72,7 +86,7 @@ components:
       required: false
       description: |
         Record version, for example `"3"` or `3`. Required for PATCH, DELETE,
-        and song restore unless the `version` query parameter is supplied.
+        and restore unless the `version` query parameter is supplied.
       schema:
         type: string
     VersionQuery:
@@ -84,6 +98,201 @@ components:
         type: integer
         minimum: 1
   schemas:
+    DramaTrailerId:
+      type: string
+      minLength: 3
+      maxLength: 120
+      pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+      description: Immutable ID. The route names search, statistics, and check-duplicate are reserved.
+    DramaTrailerIdInput:
+      type: object
+      additionalProperties: false
+      required: [drama_trailer_id]
+      properties:
+        drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+    DramaTrailerStatus:
+      type: string
+      enum: [draft, planned, in-production, produced, published, archived]
+    DramaTrailerYear: { type: integer, minimum: 1, maximum: 9999 }
+    DramaTrailerMonth: { type: integer, minimum: 1, maximum: 12 }
+    DramaTrailerLabel: { type: string, minLength: 1, maxLength: 200 }
+    DramaTrailerProse: { type: string, minLength: 1, maxLength: 20000, description: Nonblank text. }
+    DramaTrailerNews:
+      type: object
+      additionalProperties: false
+      required: [publisher, news_summary, link, published_date, event_date, country_code]
+      properties:
+        publisher: { $ref: "#/components/schemas/DramaTrailerLabel" }
+        news_summary: { $ref: "#/components/schemas/DramaTrailerProse" }
+        link: { type: string, format: uri, pattern: '^https?://' }
+        published_date: { type: string, format: date }
+        event_date: { type: string, format: date, nullable: true }
+        country_code: { type: string, pattern: '^[A-Z]{2}$' }
+    DramaTrailerScene:
+      type: object
+      additionalProperties: false
+      required: [image_number, scenes_events, mood]
+      properties:
+        image_number: { type: integer, minimum: 1 }
+        scenes_events: { $ref: "#/components/schemas/DramaTrailerProse" }
+        mood: { $ref: "#/components/schemas/DramaTrailerLabel" }
+    DramaTrailerSoundtrack:
+      type: object
+      additionalProperties: false
+      required: [song_id, music_version, selection_reason, matching_lyrics]
+      properties:
+        song_id:
+          type: string
+          nullable: true
+          description: Active catalog song ID, or null when no song is selected.
+          example: tham-yang-wai-pai-tor
+        music_version: { type: string, minLength: 1, maxLength: 200, nullable: true }
+        selection_reason: { type: string, minLength: 1, maxLength: 20000, nullable: true }
+        matching_lyrics:
+          type: array
+          description: Use an empty array when no song is selected.
+          items:
+            type: object
+            additionalProperties: false
+            required: [section, image_numbers, lyrics]
+            properties:
+              section: { $ref: "#/components/schemas/DramaTrailerLabel" }
+              image_numbers:
+                type: array
+                minItems: 1
+                description: References existing storyboard scenes.
+                items: { type: integer, minimum: 1 }
+              lyrics: { $ref: "#/components/schemas/DramaTrailerProse" }
+    DramaTrailerPatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: Supplied objects and arrays replace their current values.
+      properties: &dramaTrailerFields
+        title_th: { type: string, minLength: 1, maxLength: 300 }
+        title_en: { type: string, minLength: 1, maxLength: 300 }
+        year: { $ref: "#/components/schemas/DramaTrailerYear" }
+        month: { $ref: "#/components/schemas/DramaTrailerMonth" }
+        original_news_source: { $ref: "#/components/schemas/DramaTrailerNews" }
+        people_id:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: Ordered IDs of active People assigned to Drama.
+          items: { type: string }
+        category: { $ref: "#/components/schemas/DramaTrailerLabel" }
+        sub_category: { $ref: "#/components/schemas/DramaTrailerLabel" }
+        genre:
+          type: array
+          items: { $ref: "#/components/schemas/DramaTrailerLabel" }
+        inspiration: { $ref: "#/components/schemas/DramaTrailerProse" }
+        plot: { $ref: "#/components/schemas/DramaTrailerProse" }
+        storyboard:
+          type: array
+          minItems: 1
+          description: Image numbers must be sequential, starting at 1. The recommended range is 8–10 scenes.
+          items: { $ref: "#/components/schemas/DramaTrailerScene" }
+        concluding_remarks: { $ref: "#/components/schemas/DramaTrailerProse" }
+        soundtrack: { $ref: "#/components/schemas/DramaTrailerSoundtrack" }
+        status: { $ref: "#/components/schemas/DramaTrailerStatus" }
+        is_youtube: { type: boolean }
+        is_tiktok: { type: boolean }
+        is_web: { type: boolean }
+    DramaTrailerCreate:
+      type: object
+      additionalProperties: false
+      required: &dramaTrailerRequired [drama_trailer_id, title_th, title_en, year, month, original_news_source, people_id, category, sub_category, genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status]
+      properties:
+        <<: *dramaTrailerFields
+        drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+        is_youtube: { type: boolean, default: false }
+        is_tiktok: { type: boolean, default: false }
+        is_web: { type: boolean, default: false }
+    DramaTrailerRecord:
+      type: object
+      required: [drama_trailer, meta]
+      properties:
+        drama_trailer:
+          type: object
+          additionalProperties: false
+          allOf:
+            - required: *dramaTrailerRequired
+            - required: [id, is_youtube, is_tiktok, is_web]
+          properties:
+            <<: *dramaTrailerFields
+            id: { type: integer, minimum: 1, readOnly: true }
+            drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+        meta:
+          type: object
+          required: [version, created_at, updated_at, deleted_at]
+          properties:
+            version: { type: integer, minimum: 1 }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            deleted_at: { type: string, format: date-time, nullable: true }
+    DramaTrailerResult:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/DramaTrailerRecord" }
+    DramaTrailerList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/DramaTrailerRecord" }
+        pagination:
+          type: object
+          required: [page, limit, total, total_pages]
+          properties:
+            page: { type: integer }
+            limit: { type: integer }
+            total: { type: integer }
+            total_pages: { type: integer }
+    DramaTrailerStatistics:
+      type: object
+      required: [total, active, deleted, by_year, by_month, by_category, by_sub_category, by_status, publication]
+      properties:
+        total: { type: integer }
+        active: { type: integer }
+        deleted: { type: integer }
+        by_year:
+          type: array
+          items:
+            type: object
+            properties: { year: { type: integer }, count: { type: integer } }
+        by_month:
+          type: array
+          items:
+            type: object
+            properties: { month: { type: integer }, count: { type: integer } }
+        by_category:
+          type: array
+          items:
+            type: object
+            properties: { category: { type: string }, count: { type: integer } }
+        by_sub_category:
+          type: array
+          items:
+            type: object
+            properties: { sub_category: { type: string }, count: { type: integer } }
+        by_status:
+          type: array
+          items:
+            type: object
+            properties: { status: { $ref: "#/components/schemas/DramaTrailerStatus" }, count: { type: integer } }
+        publication:
+          type: object
+          description: Counts among active trailers only.
+          required: [youtube, tiktok, web, any_channel, all_channels, no_channel]
+          properties:
+            youtube: { type: integer }
+            tiktok: { type: integer }
+            web: { type: integer }
+            any_channel: { type: integer }
+            all_channels: { type: integer }
+            no_channel: { type: integer }
     SongId:
       type: string
       minLength: 3
@@ -516,6 +725,10 @@ components:
                 - DUPLICATE_NAME
                 - DUPLICATE_SONG_ID
                 - DUPLICATE_SONG_NAME
+                - DUPLICATE_DRAMA_TRAILER_ID
+                - INVALID_DRAMA_CAST
+                - INVALID_SONG
+                - DRAMA_TRAILER_NOT_DELETED
                 - INVALID_ARTIST
                 - SONG_NOT_DELETED
                 - DUPLICATE_OPERATION
@@ -1254,3 +1467,189 @@ paths:
       summary: Restore a deleted song for an active artist
       parameters: *songVersionParameters
       responses: *songMutationResponses
+  /api/drama/trailers:
+    get:
+      tags: [Drama Trailers]
+      summary: List Drama Trailers
+      parameters:
+        - &dramaPage { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - &dramaLimit { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - &dramaYear { name: year, in: query, schema: { $ref: "#/components/schemas/DramaTrailerYear" } }
+        - &dramaMonth { name: month, in: query, schema: { $ref: "#/components/schemas/DramaTrailerMonth" } }
+        - &dramaCategory { name: category, in: query, schema: { type: string } }
+        - &dramaSubCategory { name: sub_category, in: query, schema: { type: string } }
+        - &dramaGenre { name: genre, in: query, schema: { type: string } }
+        - &dramaCast { name: people_id, in: query, schema: { type: string } }
+        - &dramaStatus { name: status, in: query, schema: { $ref: "#/components/schemas/DramaTrailerStatus" } }
+        - &dramaYouTube { name: is_youtube, in: query, schema: { type: boolean } }
+        - &dramaTikTok { name: is_tiktok, in: query, schema: { type: boolean } }
+        - &dramaWeb { name: is_web, in: query, schema: { type: boolean } }
+        - &dramaIncludeDeleted { name: include_deleted, in: query, schema: { type: boolean, default: false } }
+        - &dramaSort
+          name: sort
+          in: query
+          schema:
+            type: string
+            enum: [id, drama_trailer_id, title_th, title_en, year, month, created_at, updated_at]
+            default: id
+        - &dramaOrder { name: order, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
+      responses:
+        "200":
+          description: Page of trailers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DramaTrailerList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Drama Trailers]
+      summary: Create a Drama Trailer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DramaTrailerCreate" }
+      responses:
+        "201":
+          description: Created trailer, including its D1-assigned ID.
+          headers:
+            <<: *dramaTrailerHeaders
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DramaTrailerResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+  /api/drama/trailers/search:
+    get:
+      tags: [Drama Trailers]
+      summary: Search Thai and English Drama Trailer text
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+        - *dramaPage
+        - *dramaLimit
+        - *dramaYear
+        - *dramaMonth
+        - *dramaCategory
+        - *dramaSubCategory
+        - *dramaGenre
+        - *dramaCast
+        - *dramaStatus
+        - *dramaYouTube
+        - *dramaTikTok
+        - *dramaWeb
+        - *dramaIncludeDeleted
+        - *dramaSort
+        - *dramaOrder
+      responses:
+        "200":
+          description: Matching trailers and the echoed query.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/DramaTrailerList"
+                  - type: object
+                    required: [query]
+                    properties:
+                      query:
+                        type: object
+                        required: [q]
+                        properties: { q: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/drama/trailers/statistics:
+    get:
+      tags: [Drama Trailers]
+      summary: Get trailer totals and active-record breakdowns
+      responses:
+        "200":
+          description: Counts by period, category, production status, and publication channels.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/DramaTrailerStatistics" }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/drama/trailers/check-duplicate:
+    post:
+      tags: [Drama Trailers]
+      summary: Check whether a trailer ID is already reserved
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DramaTrailerIdInput" }
+      responses:
+        "200":
+          description: Duplicate status across all records, including soft-deleted records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [drama_trailer_id, duplicate]
+                    properties:
+                      drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                      duplicate: { type: boolean }
+                      conflict:
+                        type: object
+                        properties:
+                          code: { type: string, enum: [DUPLICATE_DRAMA_TRAILER_ID] }
+                          message: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+  /api/drama/trailers/{drama_trailer_id}:
+    parameters:
+      - $ref: "#/components/parameters/DramaTrailerId"
+    get:
+      tags: [Drama Trailers]
+      summary: Read a trailer and its current version
+      parameters: [*dramaIncludeDeleted]
+      responses:
+        "200": { $ref: "#/components/responses/DramaTrailerResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Drama Trailers]
+      summary: Update a trailer using its current version
+      parameters: *songVersionParameters
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DramaTrailerPatch" }
+      responses:
+        <<: &dramaMutationResponses
+          "200": { $ref: "#/components/responses/DramaTrailerResult" }
+          "400": { $ref: "#/components/responses/Error" }
+          "401": { $ref: "#/components/responses/Error" }
+          "404": { $ref: "#/components/responses/Error" }
+          "409": { $ref: "#/components/responses/Error" }
+          "428": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Drama Trailers]
+      summary: Soft-delete a trailer using its current version
+      parameters: *songVersionParameters
+      responses: *dramaMutationResponses
+  /api/drama/trailers/{drama_trailer_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/DramaTrailerId"
+    post:
+      tags: [Drama Trailers]
+      summary: Restore a trailer using its current version
+      parameters: *songVersionParameters
+      responses: *dramaMutationResponses
