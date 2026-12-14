@@ -2,11 +2,11 @@ import { OAuthAuthorizationServer, OAuthError as ProviderOAuthError } from "@clo
 import { OAuthError, OAuthErrorCode, requireBearerAuth } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { AppEnv } from "../types/env";
+import { mcpPaths } from "./domains";
 
 export const READ_SCOPE = "people:read";
 export const WRITE_SCOPE = "people:write";
 export const RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource";
-export const METADATA_PATH = `${RESOURCE_METADATA_PATH}/mcp`;
 export const SERVER_METADATA_PATH = "/.well-known/oauth-authorization-server";
 export const AUTHORIZE_PATH = "/oauth/authorize";
 export const TOKEN_PATH = "/oauth/token";
@@ -40,9 +40,12 @@ export function administratorScopes(env: AppEnv, id: string): string[] {
 }
 
 export function authorizationServer(resource: URL) {
+  const legacy = new URL("/mcp", resource).href;
   return new OAuthAuthorizationServer<AppEnv>({
     issuer: resource.origin,
-    resources: [resource.href],
+    resources: mcpPaths.map((path) => new URL(path, resource).href),
+    defaultResource: legacy,
+    legacyGrantResource: legacy,
     authorizeEndpoint: AUTHORIZE_PATH,
     tokenEndpoint: TOKEN_PATH,
     clientRegistrationEndpoint: REGISTER_PATH,
@@ -86,7 +89,7 @@ export async function authenticateMcp(request: Request, env: AppEnv, resource: U
     return new Response(null, { status: 401 });
   }
 
-  const resourceMetadataUrl = new URL(METADATA_PATH, resource).href;
+  const resourceMetadataUrl = new URL(`${RESOURCE_METADATA_PATH}${resource.pathname}`, resource).href;
   if (!request.headers.has("Authorization")) {
     return new Response(null, {
       status: 401,

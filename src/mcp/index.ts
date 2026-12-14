@@ -3,11 +3,12 @@ import { Hono } from "hono";
 import { MAX_BODY_BYTES } from "../lib/http";
 import type { AppContext } from "../types/env";
 import {
-  authenticateMcp, authorizationServer, AUTHORIZE_PATH, CALLBACK_PATH, METADATA_PATH,
+  authenticateMcp, authorizationServer, AUTHORIZE_PATH, CALLBACK_PATH,
   READ_SCOPE, REGISTER_PATH, RESOURCE_METADATA_PATH, resourceUrl, SERVER_METADATA_PATH, TOKEN_PATH, WRITE_SCOPE,
 } from "./auth";
 import { githubAuthorization } from "./github";
 import { connectMcpServer } from "./tools";
+import { mcpEndpoint, mcpPaths } from "./domains";
 
 export const mcpRoutes = new Hono<AppContext>();
 
@@ -33,9 +34,11 @@ async function readMcpMessage(request: Request): Promise<unknown> {
   return message;
 }
 
-mcpRoutes.on(["GET", "HEAD"], [METADATA_PATH, RESOURCE_METADATA_PATH], (c) => {
-  const resource = resourceUrl(c.env);
-  if (!resource || new URL(c.req.url).origin !== resource.origin) return c.notFound();
+const protectedResourcePaths = mcpPaths.map((path) => `${RESOURCE_METADATA_PATH}${path}`);
+mcpRoutes.on(["GET", "HEAD"], [RESOURCE_METADATA_PATH, ...protectedResourcePaths], (c) => {
+  const legacy = resourceUrl(c.env);
+  if (!legacy || new URL(c.req.url).origin !== legacy.origin) return c.notFound();
+  const resource = new URL(c.req.path.slice(RESOURCE_METADATA_PATH.length) || "/mcp", legacy);
   c.header("Access-Control-Allow-Origin", "*");
   return c.json({
     resource: resource.href,
@@ -45,7 +48,7 @@ mcpRoutes.on(["GET", "HEAD"], [METADATA_PATH, RESOURCE_METADATA_PATH], (c) => {
   });
 });
 
-mcpRoutes.on(["GET", "HEAD", "OPTIONS"], [SERVER_METADATA_PATH, `${SERVER_METADATA_PATH}/mcp`], (c) => {
+mcpRoutes.on(["GET", "HEAD", "OPTIONS"], [SERVER_METADATA_PATH, ...mcpPaths.map((path) => `${SERVER_METADATA_PATH}${path}`)], (c) => {
   const resource = resourceUrl(c.env);
   if (!resource || new URL(c.req.url).origin !== resource.origin) return c.notFound();
   // Some clients probe the resource path before discovering the canonical issuer URL.
@@ -73,9 +76,12 @@ mcpRoutes.on(["GET", "POST", "OPTIONS"], [AUTHORIZE_PATH, CALLBACK_PATH, TOKEN_P
   return server.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext);
 });
 
-mcpRoutes.all("/mcp", async (c) => {
-  const resource = resourceUrl(c.env);
-  if (!resource) return c.body(null, 503);
+mcpRoutes.on("ALL", mcpPaths, async (c) => {
+  const endpoint = mcpEndpoint(c.req.path);
+  if (!endpoint) return c.notFound();
+  const legacy = resourceUrl(c.env);
+  if (!legacy) return c.body(null, 503);
+  const resource = new URL(c.req.path, legacy);
   if (!c.req.header("X-API-Key") && new URL(c.req.url).origin !== resource.origin) return c.notFound();
 
   const origin = c.req.header("Origin");
@@ -106,7 +112,7 @@ mcpRoutes.all("/mcp", async (c) => {
 
   const requestId = c.get("requestId");
   const handler = createMcpHandler(
-    ({ era }) => connectMcpServer(c.env, credentials, era, requestId),
+    ({ era }) => connectMcpServer(c.env, credentials, era, requestId, endpoint),
     {
       maxRequestBodySize: MAX_BODY_BYTES,
       logger: { warn: () => console.warn("MCP transport warning.", { request_id: requestId }) },

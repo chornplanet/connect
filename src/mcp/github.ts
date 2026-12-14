@@ -8,6 +8,7 @@ import { readRequestBody } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { AppEnv } from "../types/env";
 import { administratorScopes, AUTHORIZE_PATH, CALLBACK_PATH, READ_SCOPE, WRITE_SCOPE } from "./auth";
+import { mcpEndpoint } from "./domains";
 
 const identity = z.object({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 const accessToken = z.object({ access_token: z.string().min(1) });
@@ -52,12 +53,13 @@ async function showConsent(request: Request, oauth: OAuthHelpers) {
   const publisher = details.clientDomain
     ? `Published by <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : "This app registered itself; its name is not verified.";
+  const domain = authorization.resource ? mcpEndpoint(new URL(authorization.resource).pathname)?.domain : undefined;
 
   return new Response(`<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <title>Authorize Chorn Planet Connect</title>
 <h1>Allow ${escapeHtml(details.clientName)} to access Chorn Planet Connect?</h1>
-<p>Connect permissions apply to People, Songs, and Drama Trailers.</p>
+<p>${!domain || domain === "legacy" ? "This connector can access People, Music, and Drama." : `This connector accesses the ${escapeHtml(domain)} catalog only.`}</p>
 <p>${publisher} The sign-in response will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? "<p>Continue only if you started this sign-in from an app on your computer.</p>" : ""}
 <p>Requested permissions: ${escapeHtml(scopes.join(", "))}.</p>
