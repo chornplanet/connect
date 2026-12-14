@@ -70,6 +70,13 @@ advertise their success `outputSchema`; check `isError` before interpreting
 `structuredContent` as a successful result. Runtime checks enforce
 relationships and cross-field rules described in the schemas.
 
+The Worker builds the same credential-specific registry for each authenticated
+request. The SDK serves `tools/list` and dispatches `tools/call` from that
+registry. There is one unpaginated catalog response with `Cache-Control: no-store`.
+Legacy clients use `initialize`; newer stateless clients use `server/discover`.
+The server advertises `tools.listChanged: false` because it has no persistent
+stream to send `notifications/tools/list_changed`.
+
 Call `get_connect_capabilities` with `{}` for the catalog or with
 `{"domain":"drama"}` for the Drama contracts, examples, and error recovery.
 It reports the API and MCP schema versions and whether the current credential
@@ -80,16 +87,34 @@ use [`openapi.yaml`](./openapi.yaml) for the REST contract.
 
 The catalog includes 9 People tools, 9 [Songs tools](#songs), 9
 [Drama Trailer tools](#drama-trailers), 9 [Drama Contents tools](#drama-contents),
-and the discovery tool. An OAuth catalog advertises 37 tools; calls to write
-tools require `people:write`. The read-only `X-API-Key` catalog advertises 22
-tools and hides writes.
+and the discovery tool. An OAuth catalog advertises **37** tools. The OAuth
+token needs `people:read` to list or call tools and `people:write` in addition
+to execute writes. Read-scope OAuth clients can see write tools with their
+step-up requirements, but calls are denied without the required scope. The
+separate read-only `X-API-Key` catalog lists **22** tools and omits writes.
 
-If ChatGPT or Codex only shows People tools, compare its catalog with a fresh
-`tools/list` call on the exact `/mcp` URL above. Refresh or reconnect the
-connector and start a new conversation if it retains an older catalog. If
-Drama reads work but writes fail, check the granted scopes rather than
-changing URLs or switching to a REST token. A People-only catalog does not
-by itself identify which connector or cached configuration was used.
+#### Troubleshoot a stale ChatGPT catalog
+
+1. Connect an independent Streamable HTTP client, such as
+   [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector), to
+   the exact `/mcp` URL using OAuth. Record the negotiated protocol, server
+   version, tool count, and any `nextCursor` from `tools/list`. Compare the
+   listed Drama names and schemas with `get_connect_capabilities` using
+   `{"domain":"drama"}` on the same connection. Confirm that
+   `get_bilingual_drama_content` can read `the-day-no-one-sees-us`.
+2. A 28-tool catalog matches the release before Drama Contents. If the direct
+   authenticated response has 37 tools but ChatGPT has 28, check the installed
+   connector instance, workspace approval and tool toggles, and whether the
+   workspace plugin uses
+   [dynamic discovery or a shared tool list](https://learn.chatgpt.com/docs/enterprise/apps-and-connectors#manage-dynamic-tools).
+   `get_connect_capabilities` can reflect a live server even when a connector's
+   callable catalog is older.
+3. Refresh the specific connector's metadata through its plugin settings
+   (or the workspace admin settings for a shared list). Confirm the nine
+   Drama Contents tools in the UI, then start a new conversation and invoke
+   a read tool. If a refresh has already failed and the direct catalog is
+   correct, record both tool counts and the negotiated protocol for connector
+   support. A server response alone does not verify the ChatGPT UI.
 
 ### People tools
 
@@ -769,7 +794,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI, MCP server, and capability schema are `2.1.0`.
+REST/OpenAPI is `2.1.0`; the MCP server and capability schema are `2.1.1`.
 
 | REST | MCP |
 | --- | --- |

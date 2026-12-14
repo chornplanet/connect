@@ -75,7 +75,7 @@ beforeAll(async () => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function rpc(method: string, params: object, auth: HeadersInit = {}, modern = false, overrides = {}) {
+function rpc(method: string, params: object, auth: HeadersInit = {}, modern = false, overrides = {}, legacyVersion = "2025-11-25") {
   const headers = new Headers(auth);
   headers.set("Accept", negotiation.Accept);
   headers.set("Content-Type", "application/json");
@@ -92,7 +92,7 @@ function rpc(method: string, params: object, auth: HeadersInit = {}, modern = fa
       },
     };
   } else if (method !== "initialize") {
-    headers.set("MCP-Protocol-Version", "2025-11-25");
+    headers.set("MCP-Protocol-Version", legacyVersion);
   }
   return route("/mcp", {
     method: "POST",
@@ -278,7 +278,7 @@ describe("People MCP", () => {
     expect((await responseBody(initialize)).result).toMatchObject({
       protocolVersion: "2025-11-25",
       serverInfo: { name: "chorn-planet-connect" },
-      capabilities: { tools: {} },
+      capabilities: { tools: { listChanged: false } },
     });
     const notification = await rpc("notifications/initialized", {}, writer);
     expect(notification.status).toBe(202);
@@ -295,6 +295,7 @@ describe("People MCP", () => {
       "get_drama_content_statistics", "create_drama_content", "update_drama_content", "delete_drama_content",
       "restore_drama_content",
     ].sort());
+    expect(result.nextCursor).toBeUndefined();
     expect(result.tools).toContainEqual(expect.objectContaining({
       name: "update_person",
       annotations: expect.objectContaining({ readOnlyHint: false }),
@@ -306,7 +307,7 @@ describe("People MCP", () => {
 
   it("discovers and calls tools without initialization on the current protocol", async () => {
     const discovery = await responseBody(await rpc("server/discover", {}, writer, true));
-    expect(discovery.result).toBeDefined();
+    expect(discovery.result).toMatchObject({ capabilities: { tools: { listChanged: false } } });
     const list = await responseBody(await rpc("tools/list", {}, writer, true));
     expect(list.result.tools).toHaveLength(37);
     const result = await responseBody(await rpc("tools/call", {
@@ -424,16 +425,26 @@ describe("People MCP", () => {
     expect((await changesFor(peopleId)).results).toEqual([{ operation: "create", version: 1 }]);
   });
 
-  it("discovers live tool contracts and distinguishes OAuth step-up from read-only key visibility", async () => {
+  it.each(["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"])("keeps listed and advertised tool schemas aligned on %s", async (protocol) => {
+    const modern = protocol === "2026-07-28";
+    const discover = async (params: object, credential: HeadersInit) =>
+      (await responseBody(await rpc("tools/call", { name: "get_connect_capabilities", arguments: params },
+        credential, modern, {}, protocol))).result.structuredContent;
     for (const credential of [writer, reader, dot]) {
-      const { result: { tools } } = await responseBody(await rpc("tools/list", {}, credential));
-      const { result } = await call("get_connect_capabilities", {}, credential);
-      const catalog = result.structuredContent;
+      const { result: { tools, nextCursor } } = await responseBody(await rpc("tools/list", {}, credential, modern, {}, protocol));
+      const catalog = await discover({}, credential);
+      expect(tools).toHaveLength(credential === dot ? 22 : 37);
+      expect(nextCursor).toBeUndefined();
+      expect(new Set(tools.map(({ name }: { name: string }) => name)).size).toBe(tools.length);
       expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(tools.map(({ name }: { name: string }) => name));
-      const drama = (await call("get_connect_capabilities", { domain: "drama" }, credential)).result.structuredContent;
+      for (const [index, tool] of catalog.tools.entries()) {
+        expect(tool.inputSchema).toEqual(tools[index].inputSchema);
+        expect(tool.outputSchema).toEqual(tools[index].outputSchema);
+      }
+      const drama = await discover({ domain: "drama" }, credential);
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.1.0", schema_version: "2.1.0",
+        api_version: "2.1.0", schema_version: "2.1.1",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
@@ -454,6 +465,9 @@ describe("People MCP", () => {
       expect(drama.drama_contract.create.properties).not.toHaveProperty("publication");
       expect(drama.drama_contract.create.properties).not.toHaveProperty("tagline_th");
     }
+  });
+
+  it("provides callable examples to read-only clients", async () => {
     const { result } = await call("get_connect_capabilities", { domain: "drama" }, dot);
     const examples = result.structuredContent.drama_contract.examples;
     expect(examples).toHaveLength(2);
