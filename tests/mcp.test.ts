@@ -291,7 +291,7 @@ describe("People MCP", () => {
       "get_available_people", "get_connect_capabilities", "get_drama_trailer", "get_drama_trailer_statistics", "get_person", "get_population_statistics",
       "get_song", "get_song_statistics", "list_drama_trailers", "list_people", "list_songs", "restore_drama_trailer",
       "restore_song", "search_drama_trailers", "search_people", "search_songs", "update_drama_trailer", "update_person", "update_song",
-      "get_drama_content", "list_drama_contents", "search_drama_contents", "check_duplicate_drama_content",
+      "get_drama_content", "list_drama_contents", "get_bilingual_drama_content", "check_duplicate_drama_content",
       "get_drama_content_statistics", "create_drama_content", "update_drama_content", "delete_drama_content",
       "restore_drama_content",
     ].sort());
@@ -405,9 +405,9 @@ describe("People MCP", () => {
       ["delete_drama_trailer", { drama_trailer_id, version: 1 }],
       ["restore_drama_trailer", { drama_trailer_id, version: 1 }],
       ["create_drama_content", { drama_content: contentPayload(drama_trailer_id) }],
-      ["update_drama_content", { ...identity, version: 1, patch: { quote: "Denied" } }],
-      ["delete_drama_content", { ...identity, version: 1 }],
-      ["restore_drama_content", { ...identity, version: 1 }],
+      ["update_drama_content", { ...identity, etag: '"unused:revision"', patch: { quote: "Denied" } }],
+      ["delete_drama_content", { ...identity, etag: '"unused:revision"' }],
+      ["restore_drama_content", { ...identity, etag: '"unused:revision"' }],
     ] as const;
     for (const [name, args] of cases) {
       const dotResult = await call(name, args, dot);
@@ -433,7 +433,7 @@ describe("People MCP", () => {
       const drama = (await call("get_connect_capabilities", { domain: "drama" }, credential)).result.structuredContent;
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "1.1.0", schema_version: "1.3.0",
+        api_version: "2.0.0", schema_version: "2.0.0",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
@@ -521,24 +521,27 @@ describe("People MCP", () => {
     const invalid = await call("create_drama_content", { drama_content: { ...drama_content, id: null } });
     expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
     const created = await tool("create_drama_content", { drama_content });
-    expect(created).toMatchObject({ data: { drama_content, meta: { version: 1 } } });
+    expect(created).toMatchObject({ data: { drama_content, meta: { etag: expect.any(String), write_etag: expect.any(String) } } });
     expect(await (await api(path)).json()).toEqual(created);
     expect(await tool("get_drama_content", identity, reader)).toEqual(created);
     expect(await tool("list_drama_contents", identity, dot)).toMatchObject({ data: [created.data] });
-    expect(await tool("search_drama_contents", { ...identity, q: "#SHORTS" }, reader)).toMatchObject({ data: [created.data] });
+    expect(await tool("get_bilingual_drama_content", { drama_trailer_id }, reader))
+      .toMatchObject({ data: { complete: false, availability: { th: true, en: false } } });
     expect(await tool("get_drama_content_statistics", {}, dot))
       .toEqual(await (await api("/v1/drama/contents/statistics")).json());
-    expect(await tool("update_drama_content", { ...identity, version: 1, patch: { quote: "แก้ไข 📝" } }))
-      .toMatchObject({ data: { drama_content: { quote: "แก้ไข 📝" }, meta: { version: 2 } } });
-    expect(await tool("delete_drama_content", { ...identity, version: 1 }))
-      .toMatchObject({ error: { code: "VERSION_CONFLICT", details: { current_version: 2 } } });
-    expect(await tool("delete_drama_content", { ...identity, version: 2 }))
-      .toMatchObject({ data: { meta: { version: 3, deleted_at: expect.any(String) } } });
+    const initial = created.data.meta.write_etag;
+    const updated = await tool("update_drama_content", { ...identity, etag: initial, patch: { quote: "แก้ไข 📝" } });
+    expect(updated).toMatchObject({ data: { drama_content: { quote: "แก้ไข 📝" } } });
+    const current = updated.data.meta.write_etag;
+    expect(await tool("delete_drama_content", { ...identity, etag: initial }))
+      .toMatchObject({ error: { code: "ETAG_CONFLICT", details: { current_write_etag: current } } });
+    const deleted = await tool("delete_drama_content", { ...identity, etag: current });
+    expect(deleted).toMatchObject({ data: { meta: { deleted_at: expect.any(String) } } });
     expect(await tool("get_drama_content", { ...identity, include_deleted: true }, dot))
       .toEqual(await (await api(`${path}?include_deleted=true`)).json());
     expect(await tool("check_duplicate_drama_content", identity, dot)).toMatchObject({ data: { duplicate: true } });
-    const restored = await tool("restore_drama_content", { ...identity, version: 3 });
-    expect(restored).toMatchObject({ data: { meta: { version: 4, deleted_at: null } } });
+    const restored = await tool("restore_drama_content", { ...identity, etag: deleted.data.meta.write_etag });
+    expect(restored).toMatchObject({ data: { meta: { deleted_at: null } } });
     expect(await (await api(path)).json()).toEqual(restored);
   });
 

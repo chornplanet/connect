@@ -1,12 +1,13 @@
 {
   "name": "d1-sqlite",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.6",
   "scripts": {
-    "dev": "wrangler dev",
-    "build": "wrangler deploy --dry-run --outdir=dist",
+    "dev": "node scripts/wrangler-r2.mjs dev",
+    "build": "node scripts/wrangler-r2.mjs build",
+    "deploy": "node scripts/wrangler-r2.mjs deploy",
     "check": "tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

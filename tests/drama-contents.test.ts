@@ -1,166 +1,147 @@
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import type { z } from "zod";
+import app from "../src/index";
+import { dramaContentResult } from "../src/schemas/drama-content.schema";
+import { dramaTrailerRecord } from "../src/schemas/drama-trailer.schema";
 import { contentPayload, createContentParent } from "./drama-content-helpers";
 import { api, jsonBody } from "./helpers";
 
 const base = "/v1/drama/contents";
-const parent = "/v1/drama/trailers/content-parent";
-const content = contentPayload("content-parent");
-const item = `${base}/content-parent/th`;
-const post = (body: object) => api(base, jsonBody(body));
-const get = async (path: string) => (await api(path)).json();
-const patch = (fields: object, version = 1) => api(item, {
-  ...jsonBody(fields), method: "PATCH", headers: { "If-Match": `"${version}"` },
-});
-const remove = (version: number) => api(`${item}?version=${version}`, { method: "DELETE" });
-const restore = (version: number) => api(`${item}/restore?version=${version}`, { method: "POST" });
-const duplicate = () => api(`${base}/check-duplicate`, jsonBody({ drama_trailer_id: "content-parent", language: "th" }));
+function body(method: string, payload: object, etag?: string) {
+  return { ...jsonBody(payload), method, ...(etag && { headers: { "Content-Type": "application/json", "If-Match": etag } }) };
+}
 
-describe("Drama Contents", () => {
-  beforeEach(async () => {
-    // This suite's workerd database is isolated from other files, not between cases.
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM drama_content_change_log"),
-      env.DB.prepare("DELETE FROM drama_contents"),
-      env.DB.prepare("DELETE FROM drama_trailer_people WHERE drama_trailer_id IN ('content-parent', 'uncovered-parent')"),
-      env.DB.prepare("DELETE FROM drama_trailer_change_log WHERE drama_trailer_id IN ('content-parent', 'uncovered-parent')"),
-      env.DB.prepare("DELETE FROM drama_trailers WHERE drama_trailer_id IN ('content-parent', 'uncovered-parent')"),
-    ]);
-    expect((await createContentParent("content-parent")).status).toBe(201);
+async function parent(id: string) {
+  const response = await createContentParent(id);
+  expect(response.status).toBe(201);
+  const { data } = await response.json<{ data: z.infer<typeof dramaTrailerRecord> }>();
+  return data;
+}
+
+describe("R2 Drama Contents", () => {
+  it("applies the removal migration without affecting the other domain tables", async () => {
+    const result = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('drama_contents','drama_content_change_log','drama_trailers','population','songs') ORDER BY name").all();
+    expect(result.results).toEqual([{ name: "drama_trailers" }, { name: "population" }, { name: "songs" }]);
+    expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });
 
-  it("applies the additive migration, preserves related records, and round-trips exact publication copy", async () => {
-    expect(await env.DB.prepare("SELECT name FROM d1_migrations WHERE name = ?")
-      .bind("0007_drama_contents.sql").first()).not.toBeNull();
-    const before = await get(parent);
-    expect(await (await duplicate()).json()).toMatchObject({ data: { duplicate: false } });
-    const created = await post(content);
-    expect(created.status).toBe(201);
-    expect(created.headers.get("Location")).toBe(item);
-    expect(created.headers.get("ETag")).toBe('"1"');
-    expect(created.headers.get("X-Record-Version")).toBe("1");
-    const record = await created.json<{ data: { drama_content: { id: number } } }>();
-    const id = record.data.drama_content.id;
-    expect(id).toBeGreaterThan(0);
-    expect(record).toMatchObject({ data: {
-      drama_content: { ...content, id },
-      meta: { version: 1, deleted_at: null, parent_deleted_at: null, created_at: expect.stringMatching(/Z$/), updated_at: expect.stringMatching(/Z$/) },
+  it("requires authorization on both routes and fails closed without a bucket binding", async () => {
+    const request = (path: string) => `http://localhost${path}`;
+    const missingBucket = { ...env, DRAMA_CONTENT_BUCKET: undefined, API_TOKEN: "test-token" };
+    expect((await app.request(request(base), {}, missingBucket)).status).toBe(401);
+    expect((await app.request(request("/v1/drama/drama_contents/th"), jsonBody(contentPayload("auth-parent")), missingBucket)).status).toBe(401);
+    const response = await app.request(request(base), { headers: { Authorization: "Bearer test-token" } }, missingBucket);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "DRAMA_CONTENT_STORAGE_UNAVAILABLE" } });
+  });
+
+  it("stores ordered, exact UTF-8 JSON in the bound bucket; verifies partial and complete language availability", async () => {
+    const id = "r2-bilingual-parent";
+    const { drama_trailer } = await parent(id);
+    const th = contentPayload(id);
+    const en = contentPayload(id, "en");
+    const key = `drama/life-story-${drama_trailer.year + 543}/${id}/th.json`;
+    const draft = await api(`${base}/th?validate_only=true`, jsonBody(th));
+    expect(await draft.json()).toEqual({ data: { drama_trailer_id: id, language: "th", object_key: key, valid: true } });
+    expect(await env.DRAMA_CONTENT_BUCKET!.head(key)).toBeNull();
+
+    const response = await api("/v1/drama/drama_contents/th", jsonBody(th));
+    expect(response.status).toBe(201);
+    expect(response.headers.get("Location")).toBe(`${base}/${id}/th`);
+    const { data } = await response.json<z.infer<typeof dramaContentResult>>();
+    const saved = await env.DRAMA_CONTENT_BUCKET!.get(key);
+    expect(await saved?.text()).toBe(`${JSON.stringify(th, null, 2)}\n`);
+    expect(saved?.httpMetadata?.contentType).toBe("application/json; charset=utf-8");
+    expect(data).toMatchObject({
+      drama_content: th,
+      meta: { object_key: key, etag: saved?.etag, uploaded_at: saved?.uploaded.toISOString(), size_bytes: saved?.size },
       publication_tags: {
         website: ["#เรื่องเล่า", "#Artist", "#ChornPlanetDrama"],
         short_video: ["#ใหม่", "#Artist", "#Drama", "#Shorts", "#ChornPlanetDrama"],
       },
-    } });
-    expect(await get(item)).toEqual(record);
-    expect(await get(parent)).toEqual(before);
-    expect((await api(`${base}/content-parent/en`)).status).toBe(404);
-    const english = contentPayload("content-parent", "en");
-    expect(await (await post(english)).json()).toMatchObject({ data: { drama_content: { ...english, id: id + 1 } } });
-    expect(await (await duplicate()).json()).toMatchObject({ data: { duplicate: true } });
-    expect(await (await post(content)).json()).toMatchObject({ error: { code: "DUPLICATE_DRAMA_CONTENT" } });
-    expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
-    await expect(env.DB.prepare("DELETE FROM drama_trailers WHERE drama_trailer_id = 'content-parent'").run())
-      .rejects.toThrow(/foreign key/i);
-    await expect(env.DB.prepare("UPDATE drama_contents SET id = id + 100").run())
-      .rejects.toThrow(/IMMUTABLE/);
-  });
-
-  it("lists and searches normalized Thai and English text and hashtags with stable pagination", async () => {
-    expect((await post(content)).status).toBe(201);
-    expect((await post(contentPayload("content-parent", "en"))).status).toBe(201);
-    for (const q of ["ความหวัง", "STRASSE", "CAFÉ", "WHAT   WOULD", "#เรื่องเล่า", "#chornplanetdrama", "#SHORTS"]) {
-      expect(await get(`${base}/search?${new URLSearchParams({ q, language: "th", drama_trailer_id: "content-parent" })}`))
-        .toMatchObject({ data: [{ drama_content: content }], query: { q }, pagination: { total: 1 } });
-    }
-    expect(await get(`${base}?sort=language&order=asc&limit=1&page=2`)).toMatchObject({
-      data: [{ drama_content: content }], pagination: { page: 2, limit: 1, total: 2, total_pages: 2 },
     });
-    expect(await get(`${base}?drama_trailer_id=another-parent`)).toMatchObject({ data: [] });
-  });
-
-  it.each([
-    { id: null }, { language: "TH" }, { language: "fr" }, { quote: " \n\t" }, { long_story: "" },
-    { short_story: 7 }, { pinned_comment: null }, { tags: "#single" }, { tags: [7] },
-    { tags: ["#"] }, { tags: ["nohash"] }, { tags: ["#line\n"] }, { tags: ["#with\u0085space"] },
-    { tags_mandatory: ["#Artist"] }, { tags_short: ["#Artist", "#Drama", "#Drama"] },
-    { tags_short: [...content.tags_short, "#TooMany"] },
-  ])("rejects invalid fields %j", async (fields) => {
-    expect((await post({ ...content, ...fields })).status).toBe(400);
-  });
-
-  it("rejects stale writes and invalid merged patches, and restores the original ID", async () => {
-    const created = await post(content);
-    expect(created.status).toBe(201);
-    const { data: { drama_content: { id } } } = await created.json<{ data: { drama_content: { id: number } } }>();
-    expect((await api(item, { method: "DELETE" })).status).toBe(428);
-    expect((await patch({ language: "en" })).status).toBe(400);
-    expect((await patch({ tags_mandatory: ["#ChornPlanetDrama", "#Sixth"] })).status).toBe(400);
-    const attempts = await Promise.all([patch({ quote: "First" }), patch({ quote: "Second" })]);
-    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
-    expect(await attempts.find(({ status }) => status === 409)!.json())
-      .toMatchObject({ error: { code: "VERSION_CONFLICT", details: { current_version: 2 } } });
-    expect((await remove(2)).status).toBe(200);
-    expect((await api(item)).status).toBe(404);
-    expect(await get(`${item}?include_deleted=true`)).toMatchObject({ data: { meta: { version: 3 } } });
-    expect((await post(content)).status).toBe(409);
-    expect(await (await duplicate()).json()).toMatchObject({ data: { duplicate: true } });
-    expect((await restore(2)).status).toBe(409);
-    const restored = await restore(3);
-    expect(restored.status).toBe(200);
-    expect(await restored.json()).toMatchObject({ data: { drama_content: { id }, meta: { version: 4 } } });
-    expect(await (await restore(4)).json()).toMatchObject({ error: { code: "DRAMA_CONTENT_NOT_DELETED" } });
-    expect((await env.DB.prepare("SELECT operation, version, drama_content_id FROM drama_content_change_log ORDER BY id").all()).results)
-      .toEqual(["create", "update", "delete", "restore"].map((operation, index) =>
-        ({ operation, version: index + 1, drama_content_id: id })));
-  });
-
-  it("hides children of deleted trailers, preserves versions, and counts publication coverage", async () => {
-    expect(await (await post({ ...content, drama_trailer_id: "absent-parent" })).json())
-      .toMatchObject({ error: { code: "INVALID_DRAMA_TRAILER" } });
-    expect((await createContentParent("uncovered-parent")).status).toBe(201);
-    expect((await post(content)).status).toBe(201);
-    expect((await post(contentPayload("content-parent", "en"))).status).toBe(201);
-    expect(await get(`${base}/statistics`)).toEqual({ data: {
-      total: 2, active: 2, deleted: 0, hidden_by_deleted_parent: 0,
-      by_language: [{ language: "en", count: 1 }, { language: "th", count: 1 }],
-      coverage: {
-        trailers_with_content: 1, trailers_with_thai_content: 1, trailers_with_english_content: 1,
-        trailers_with_both_languages: 1, active_trailers_without_content: 1,
-      },
-    } });
-    expect((await api(`${parent}?version=1`, { method: "DELETE" })).status).toBe(200);
-    expect((await api(item)).status).toBe(404);
-    expect(await get(`${base}/search?q=stra`)).toMatchObject({ data: [] });
-    expect(await get(base)).toMatchObject({ data: [] });
-    expect(await get(`${base}?include_deleted=true`)).toMatchObject({ pagination: { total: 2 } });
-    expect(await get(`${item}?include_deleted=true`)).toMatchObject({
-      data: { drama_content: content, meta: { version: 1, deleted_at: null, parent_deleted_at: expect.any(String) } },
+    expect(response.headers.get("ETag")).toBe(data.meta.write_etag);
+    expect((await api(`${base}/${id}/en`)).status).toBe(404);
+    expect((await api(`${base}/en`, jsonBody({ ...en, tags_short: [] }))).status).toBe(400);
+    expect(await (await api(`${base}/${id}`)).json()).toMatchObject({
+      data: { complete: false, availability: { th: true, en: false }, documents: { th: data, en: null } },
     });
-    expect(await get(`${base}/statistics`)).toMatchObject({ data: {
-      total: 2, active: 0, deleted: 0, hidden_by_deleted_parent: 2, by_language: [],
-      coverage: { trailers_with_content: 0, active_trailers_without_content: 1 },
-    } });
-    expect(await (await patch({ quote: "Blocked" })).json()).toMatchObject({ error: { code: "INVALID_DRAMA_TRAILER" } });
-    expect((await remove(1)).status).toBe(200);
-    expect(await (await restore(2)).json()).toMatchObject({ error: { code: "INVALID_DRAMA_TRAILER" } });
-    expect((await api(`${parent}/restore?version=2`, { method: "POST" })).status).toBe(200);
-    expect(await get(`${base}/content-parent/en`)).toMatchObject({ data: { meta: { version: 1, parent_deleted_at: null } } });
-    expect((await api(item)).status).toBe(404);
-    expect((await restore(2)).status).toBe(200);
-
-    expect((await api("/v1/drama/trailers/uncovered-parent?version=1", { method: "DELETE" })).status).toBe(200);
-    expect(await (await post(contentPayload("uncovered-parent"))).json())
-      .toMatchObject({ error: { code: "INVALID_DRAMA_TRAILER" } });
+    expect((await api(`${base}/en`, jsonBody(en))).status).toBe(201);
+    expect(await (await api(`${base}/${id}`)).json()).toMatchObject({
+      data: { complete: true, availability: { th: true, en: true }, documents: { th: data, en: { drama_content: en } } },
+    });
+    expect(await (await api(`${base}?drama_trailer_id=${id}&language=th`)).json()).toMatchObject({
+      data: [data], pagination: { total: 1 },
+    });
+    expect(await (await api(`${base}/statistics`)).json()).toMatchObject({
+      data: { coverage: { trailers_with_both_languages: 1 } },
+    });
+    expect((await api(`${base}/search?q=Cafe`)).status).toBe(410);
   });
 
-  it("applies bearer authentication even to explicit deleted reads and writes", async () => {
-    for (const path of [base, `${base}/search?q=hello`, `${base}/statistics`, `${item}?include_deleted=true`]) {
-      expect((await api(path, {}, null)).status).toBe(401);
+  it("rejects invalid parents, identities, prose, fields, and hashtags without storing a document", async () => {
+    const id = "r2-validation-parent";
+    await parent(id);
+    const content = contentPayload(id);
+    for (const invalid of [
+      { drama_trailer_id: "not-a-real-parent" }, { drama_trailer_id: "../r2-validation-parent" },
+      { language: "TH" }, { language: "fr" }, { language: "en" }, { id: null }, { quote: "\u0085" },
+      { tags: ["#with space"] }, { tags: ["#!!!"] }, { tags_mandatory: ["#Artist"] }, { tags_short: [] },
+    ]) {
+      const response = await api(`${base}/th`, jsonBody({ ...content, ...invalid }));
+      expect(response.status, JSON.stringify(invalid)).toBe(400);
     }
-    for (const path of [base, `${base}/check-duplicate`, `${item}/restore`]) {
-      expect((await api(path, jsonBody(content), "wrong-token")).status).toBe(401);
-    }
-    for (const method of ["PATCH", "DELETE"]) {
-      expect((await api(item, { method }, null)).status).toBe(401);
-    }
+    expect(await (await api(`${base}/check-duplicate`, jsonBody({ drama_trailer_id: id, language: "th" }))).json())
+      .toMatchObject({ data: { duplicate: false } });
+    const path = `/v1/drama/trailers/${id}`;
+    expect((await api(path, { method: "DELETE", headers: { "If-Match": '"1"' } })).status).toBe(200);
+    expect(await (await api(base, jsonBody(content))).json()).toMatchObject({ error: { code: "INVALID_DRAMA_TRAILER" } });
+  });
+
+  it("prevents duplicate writes, stale updates and stale lifecycle requests", async () => {
+    const id = "r2-lifecycle-parent";
+    await parent(id);
+    const content = contentPayload(id);
+    const item = `${base}/${id}/th`;
+    const responses = await Promise.all([api(base, jsonBody(content)), api(base, jsonBody(content))]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+    const created = responses.find(({ status }) => status === 201)!;
+    const initial = created.headers.get("ETag")!;
+    expect((await api(item, body("PATCH", { quote: "No precondition" }))).status).toBe(428);
+    const replacements = await Promise.all([
+      api(item, body("PUT", { ...content, quote: "Replacement 1" }, initial)),
+      api(item, body("PATCH", { quote: "Replacement 2" }, initial)),
+    ]);
+    expect(replacements.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const updated = replacements.find(({ status }) => status === 200)!;
+    const updateTag = updated.headers.get("ETag")!;
+    const archived = await api(item, { method: "DELETE", headers: { "If-Match": updateTag } });
+    expect(archived.status).toBe(200);
+    const { data: deleted } = await archived.json<z.infer<typeof dramaContentResult>>();
+    expect(deleted.meta.deleted_at).toEqual(expect.any(String));
+    expect((await api(item)).status).toBe(404);
+    expect((await api(base, jsonBody(content))).status).toBe(409);
+    const restoration = await api(`${item}/restore`, { method: "POST", headers: { "If-Match": deleted.meta.write_etag } });
+    expect(restoration.status).toBe(200);
+    const { data: restored } = await restoration.json<z.infer<typeof dramaContentResult>>();
+    expect(restored).toMatchObject({ drama_content: deleted.drama_content, meta: { deleted_at: null, etag: deleted.meta.etag } });
+    expect(restored.meta.write_etag).not.toBe(updateTag);
+    expect((await api(item, { method: "DELETE", headers: { "If-Match": updateTag } })).status).toBe(409);
+    expect((await api(`/v1/drama/trailers/${id}`, body("PATCH", { year: 2100 }, '"1"'))).status).toBe(409);
+  });
+
+  it("serializes parent year changes against first content creation", async () => {
+    const id = "r2-year-race";
+    const { drama_trailer } = await parent(id);
+    const [content, update] = await Promise.all([
+      api(base, jsonBody(contentPayload(id))),
+      api(`/v1/drama/trailers/${id}`, body("PATCH", { year: 2100 }, '"1"')),
+    ]);
+    expect(content.status).toBe(201);
+    expect([200, 409]).toContain(update.status);
+    const year = update.status === 200 ? 2100 : drama_trailer.year;
+    const { data } = await (await api(`${base}/${id}/th`)).json<z.infer<typeof dramaContentResult>>();
+    expect(data.meta.object_key).toBe(`drama/life-story-${year + 543}/${id}/th.json`);
   });
 });

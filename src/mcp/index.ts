@@ -106,7 +106,7 @@ mcpRoutes.all("/mcp", async (c) => {
 
   const requestId = c.get("requestId");
   const handler = createMcpHandler(
-    ({ era }) => connectMcpServer(c.env.DB, credentials, era, requestId),
+    ({ era }) => connectMcpServer(c.env, credentials, era, requestId),
     {
       maxRequestBodySize: MAX_BODY_BYTES,
       logger: { warn: () => console.warn("MCP transport warning.", { request_id: requestId }) },

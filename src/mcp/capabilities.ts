@@ -2,7 +2,7 @@ import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "1.3.0" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "2.0.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),
@@ -13,14 +13,14 @@ export const connectInstructions = [
   "Discover tools with tools/list and read their schemas before calling them. Use get_connect_capabilities for workflows and recovery guidance.",
   "Use canonical fields, values, and verified identifiers. Never invent endpoints, tools, fields, enum values, IDs, or defaults.",
   "A tool absent from this connection may exist in REST or require different credentials. Report gaps and missing information explicitly.",
-  "Verify records and relationships, check duplicates before creation, and fetch meta.version before a versioned write.",
-  "On VERSION_CONFLICT, re-read and review before retrying. Confirm writes with a successful response and read back persisted data before reporting completion.",
+  "Verify records and relationships, check duplicates before creation, and fetch the current version or write ETag before a guarded write.",
+  "On VERSION_CONFLICT or ETAG_CONFLICT, re-read and review before retrying. Confirm writes with a successful response and read back persisted data before reporting completion.",
 ].join(" ");
 
 export function capabilityGuide(domain?: CapabilityDomain) {
   return {
     server: connectServerInfo,
-    api_version: "1.1.0",
+    api_version: "2.0.0",
     schema_version: connectServerInfo.version,
     instructions: connectInstructions,
     relationships: {
@@ -40,9 +40,11 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         publication: "Use is_youtube, is_tiktok, and is_web to record known publication. Changing status or flags does not post to any channel.",
       },
       drama_content_contract: {
+        storage: "Cloudflare R2 JSON; D1 supplies trailer and soundtrack master data only.",
+        object_key: "drama/life-story-{trailer.year + 543}/{drama_trailer_id}/{language}.json",
         identity: ["drama_trailer_id", "language"],
         uniqueness: "The identity is immutable and reserved even after soft deletion. Restore the existing record.",
-        relationship: "One trailer can have one content record per language. Create, update, and restore require an active trailer.",
+        relationship: "Create, update and restore require an active trailer. Its year cannot change while either language object exists, including soft-deleted content.",
         languages: dramaContentLanguage.options,
         language_fallback: false,
         authorization: { oauth_read: ["people:read"], oauth_write: ["people:read", "people:write"], api_key: "read-only" },
@@ -50,7 +52,10 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         patch: z.toJSONSchema(dramaContentPatch, { io: "input" }),
         example: { name: "get_drama_content", arguments: { drama_trailer_id: "the-day-no-one-sees-us", language: "th" } },
         hashtags: "Each tag starts with # and has no whitespace. tags_mandatory must contain #ChornPlanetDrama. Keep the approved soundtrack artist hashtag in the applicable sets. publication_tags.website uses unique(tags + tags_mandatory); short_video uses unique(tags_short + tags_mandatory) and must contain exactly five tags. First occurrence wins; stories keep their original text and attribution.",
-        lifecycle: "include_deleted=true includes all rows, including content hidden by parent soft deletion. Inspect meta.deleted_at and meta.parent_deleted_at. Restoring the parent makes its undeleted content visible again.",
+        concurrency: "Read meta.write_etag, then send it as MCP etag or REST If-Match. meta.etag is the underlying R2 ETag.",
+        completeness: "Register Thai and English independently, then call get_bilingual_drama_content. Only two active, valid documents are complete. On partial failure keep verified successes and retry only the missing language after review.",
+        lifecycle: "Delete sets R2 object metadata; normal reads omit it and the language remains reserved. Read with include_deleted=true to restore. Parent soft deletion hides both languages without changing their objects.",
+        limitations: "Full-text search is retired. List and statistics use bounded R2 metadata scans; list by trailer for a narrower scope. Two language writes are not atomic.",
       },
     } : {}),
     recovery: {
@@ -65,7 +70,9 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         INVALID_LEAD_CHARACTER_ROLE: "Provide nonblank Thai and English story roles for the first cast member.",
         INVALID_SONG: "Look up the catalog song and confirm it is active.",
         DRAMA_TRAILER_NOT_DELETED: "Read the active trailer rather than retrying restore.",
-        DUPLICATE_DRAMA_CONTENT: "Read the same trailer and language with include_deleted=true. Review the record and restore it by current version if it was soft-deleted and the parent is active.",
+        DUPLICATE_DRAMA_CONTENT: "Read the same trailer and language with include_deleted=true. Review and restore it using its current write ETag if it was soft-deleted and the parent is active.",
+        ETAG_CONFLICT: "Read the current document, review its contents and deletion state, then retry with its meta.write_etag.",
+        DRAMA_TRAILER_YEAR_HAS_CONTENT: "Keep the current trailer year. Relocation is not supported.",
         INVALID_DRAMA_TRAILER: "Read the parent trailer and confirm it exists and is active.",
         DRAMA_CONTENT_NOT_DELETED: "Read the existing content rather than retrying restore.",
       } : {}),

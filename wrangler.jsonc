@@ -27,6 +27,12 @@
       "invocation_logs": false
     }
   },
+  "durable_objects": {
+    "bindings": [{ "name": "DRAMA_WRITES", "class_name": "DramaWrites" }]
+  },
+  "migrations": [{ "tag": "drama-writes-v1", "new_sqlite_classes": ["DramaWrites"] }],
+  // The deployment wrapper selects the existing bucket from R2_DATA_BUCKET.
+  "r2_buckets": [],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "c878d1710d2a474fb2127406db1f1915" }],
   "ratelimits": [
     {

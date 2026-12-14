@@ -5,9 +5,10 @@ import {
 } from "../schemas/drama-trailer.schema";
 import { getPersonQuerySchema } from "../schemas/query.schema";
 import {
-  changeDramaTrailer, checkDuplicateDramaTrailer, createDramaTrailer,
+  checkDuplicateDramaTrailer, createDramaTrailer,
   getDramaTrailer, getDramaTrailerStatistics, listDramaTrailers,
 } from "../services/drama-trailer.service";
+import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import type { AppContext } from "../types/env";
 
 export const dramaTrailerPath = "/v1/drama/trailers";
@@ -42,21 +43,23 @@ dramaTrailerRoutes.patch("/:drama_trailer_id", async (c) => {
   const { drama_trailer_id } = parseParams(c, dramaTrailerIdInput);
   const version = readExpectedVersion(c);
   const patch = await parseJsonBody(c, dramaTrailerPatch);
-  const data = await changeDramaTrailer(c.env.DB, drama_trailer_id, version, { operation: "update", patch });
+  const data = await unwrapDramaWrite(dramaWriter(c.env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch }));
   setRecordHeaders(c, data.meta.version);
   return c.json({ data });
 });
 
 dramaTrailerRoutes.delete("/:drama_trailer_id", async (c) => {
   const { drama_trailer_id } = parseParams(c, dramaTrailerIdInput);
-  const data = await changeDramaTrailer(c.env.DB, drama_trailer_id, readExpectedVersion(c), { operation: "delete" });
+  const version = readExpectedVersion(c);
+  const data = await unwrapDramaWrite(dramaWriter(c.env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "delete" }));
   setRecordHeaders(c, data.meta.version);
   return c.json({ data });
 });
 
 dramaTrailerRoutes.post("/:drama_trailer_id/restore", async (c) => {
   const { drama_trailer_id } = parseParams(c, dramaTrailerIdInput);
-  const data = await changeDramaTrailer(c.env.DB, drama_trailer_id, readExpectedVersion(c), { operation: "restore" });
+  const version = readExpectedVersion(c);
+  const data = await unwrapDramaWrite(dramaWriter(c.env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "restore" }));
   setRecordHeaders(c, data.meta.version);
   return c.json({ data });
 });

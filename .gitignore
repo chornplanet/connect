@@ -5,6 +5,7 @@
 .dev.vars.*
 !.dev.vars.example
 .wrangler/
+.wrangler-r2-*.jsonc
 dist/
 coverage/
 node_modules/
