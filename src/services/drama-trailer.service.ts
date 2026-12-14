@@ -12,7 +12,7 @@ import { getSong } from "./song.service";
 
 type Operation = "create" | "update" | "delete" | "restore";
 type Trailer = DramaTrailer & { id: number };
-type JsonField = "original_news_source" | "people_id" | "genre" | "storyboard" | "soundtrack";
+type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack";
 type Flag = "is_youtube" | "is_tiktok" | "is_web";
 type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<Flag, number> & {
   version: number;
@@ -26,7 +26,7 @@ const selected = `t.id, t.drama_trailer_id, t.title_th, t.title_en, t.year, t.mo
   t.soundtrack, t.status, t.is_youtube, t.is_tiktok, t.is_web,
   t.version, t.created_at, t.updated_at, t.deleted_at,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
-   WHERE drama_trailer_id = t.drama_trailer_id) AS people_id`;
+   WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role`;
 
 function fromRow(row: Row) {
   const { version, created_at, updated_at, deleted_at, ...trailer } = row;
@@ -35,6 +35,7 @@ function fromRow(row: Row) {
       ...trailer,
       original_news_source: JSON.parse(row.original_news_source) as Trailer["original_news_source"],
       people_id: JSON.parse(row.people_id) as Trailer["people_id"],
+      lead_character_role: JSON.parse(row.lead_character_role) as Trailer["lead_character_role"],
       genre: JSON.parse(row.genre) as Trailer["genre"],
       storyboard: JSON.parse(row.storyboard) as Trailer["storyboard"],
       soundtrack: JSON.parse(row.soundtrack) as Trailer["soundtrack"],
@@ -58,6 +59,7 @@ function columns(trailer: DramaTrailer) {
   return {
     ...fields, title_th, title_en, category, sub_category, inspiration, plot,
     original_news_source: JSON.stringify(original_news_source),
+    lead_character_role: JSON.stringify(trailer.lead_character_role),
     genre: JSON.stringify(trailer.genre),
     storyboard: JSON.stringify(trailer.storyboard),
     soundtrack: JSON.stringify(trailer.soundtrack),
@@ -97,6 +99,9 @@ function handleWriteError(error: unknown): never {
     throw new ApiError(400, "INVALID_DRAMA_CAST", "Each people_id must reference an active person assigned to Drama.");
   }
   if (message.includes("DRAMA_SONG_INACTIVE")) throw invalidSong();
+  if (message.includes("DRAMA_LEAD_ROLE_REQUIRED")) {
+    throw new ApiError(400, "INVALID_LEAD_CHARACTER_ROLE", "lead_character_role must include Thai and English text.");
+  }
   if (isUniqueConstraintError(error) && message.includes("drama_trailers.drama_trailer_id")) throw duplicateId();
   throw error;
 }

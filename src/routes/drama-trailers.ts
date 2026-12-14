@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import { parseJsonBody, parseParams, parseQuery, readExpectedVersion, setRecordHeaders } from "../lib/http";
-import { requireBearer } from "../middleware/auth";
 import {
   dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerPatch, dramaTrailerSearch,
 } from "../schemas/drama-trailer.schema";
@@ -11,10 +10,10 @@ import {
 } from "../services/drama-trailer.service";
 import type { AppContext } from "../types/env";
 
-export const dramaTrailerPath = "/api/drama/trailers";
+export const dramaTrailerPath = "/v1/drama/trailers";
+export const existingDramaTrailerPath = "/api/drama/trailers";
 export const dramaTrailerRoutes = new Hono<AppContext>();
 
-dramaTrailerRoutes.use("*", requireBearer);
 dramaTrailerRoutes.get("/", async (c) => c.json(await listDramaTrailers(c.env.DB, parseQuery(c, dramaTrailerList))));
 dramaTrailerRoutes.get("/search", async (c) => c.json(await listDramaTrailers(c.env.DB, parseQuery(c, dramaTrailerSearch))));
 dramaTrailerRoutes.get("/statistics", async (c) => c.json({ data: await getDramaTrailerStatistics(c.env.DB) }));
@@ -27,7 +26,7 @@ dramaTrailerRoutes.post("/check-duplicate", async (c) => {
 dramaTrailerRoutes.post("/", async (c) => {
   const data = await createDramaTrailer(c.env.DB, await parseJsonBody(c, dramaTrailerInput));
   setRecordHeaders(c, data.meta.version);
-  c.header("Location", `${dramaTrailerPath}/${encodeURIComponent(data.drama_trailer.drama_trailer_id)}`);
+  c.header("Location", `${c.req.path.replace(/\/$/, "")}/${encodeURIComponent(data.drama_trailer.drama_trailer_id)}`);
   return c.json({ data }, 201);
 });
 

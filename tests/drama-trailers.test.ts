@@ -5,7 +5,7 @@ import peopleSeed from "./fixtures/people.seed.json";
 import { api, createPerson, jsonBody } from "./helpers";
 import { songPayload } from "./song-helpers";
 
-const base = "/api/drama/trailers";
+const base = "/v1/drama/trailers";
 const { id: _placeholder, ...trailer } = reference;
 const item = `${base}/${trailer.drama_trailer_id}`;
 const { song_id } = trailer.soundtrack;
@@ -19,7 +19,7 @@ describe("Drama Trailers", () => {
   beforeAll(async () => {
     // Stand-in records with the exact reference keys in isolated local storage.
     for (const people_id of trailer.people_id) {
-      const created = await createPerson(people_id, { people_id, is_drama: true });
+      const created = await createPerson(people_id, { people_id, is_drama: true, role: "actor" });
       expect(created.response.status).toBe(201);
     }
     expect((await api("/v1/songs", jsonBody(songPayload(song_id as string, {
@@ -38,6 +38,9 @@ describe("Drama Trailers", () => {
     expect(record.data.drama_trailer).toEqual({ ...trailer, id: expect.any(Number) });
     expect(record.data.drama_trailer.id).toBeGreaterThan(0);
     expect(await (await api(item)).json()).toEqual(record);
+    expect(await (await api(`/api/drama/trailers/${trailer.drama_trailer_id}`)).json()).toEqual(record);
+    const keys = Object.keys(record.data.drama_trailer);
+    expect(keys[keys.indexOf("people_id") + 1]).toBe("lead_character_role");
 
     const duplicate = await api(`${base}/check-duplicate`, jsonBody({ drama_trailer_id: trailer.drama_trailer_id }));
     expect(await duplicate.json()).toMatchObject({ data: { duplicate: true, conflict: { code: "DUPLICATE_DRAMA_TRAILER_ID" } } });
@@ -63,6 +66,7 @@ describe("Drama Trailers", () => {
       status: "produced", is_youtube: false, is_tiktok: false, is_web: false,
     } } });
     const reversed = [...trailer.people_id].reverse();
+    const leadRole = { th: "เจ้าของร้านอาหารร่วมกับสามี", en: "Restaurant Co-owner" };
     const failed = await patch(path, 1, { people_id: [reversed[0], "missing-cast"], is_youtube: true });
     expect(await failed.json()).toMatchObject({ error: { code: "INVALID_DRAMA_CAST" } });
     expect(await (await api(path)).json()).toMatchObject({ data: {
@@ -70,14 +74,16 @@ describe("Drama Trailers", () => {
     } });
     expect((await api(path, { method: "DELETE" })).status).toBe(428);
     expect((await patch(path, 1, { drama_trailer_id: "changed-id" })).status).toBe(400);
+    expect((await patch(path, 1, { lead_character_role: { th: leadRole.th } })).status).toBe(400);
     const attempts = await Promise.all([
-      patch(path, 1, { people_id: reversed, status: "published", is_youtube: true }),
-      patch(path, 1, { people_id: reversed, status: "published", is_tiktok: true }),
+      patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", is_youtube: true }),
+      patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", is_tiktok: true }),
     ]);
     expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
     const winner = await attempts.find(({ status }) => status === 200)!.json<{ data: { drama_trailer: typeof trailer } }>();
     const flags = winner.data.drama_trailer;
     expect(flags.people_id).toEqual(reversed);
+    expect(flags.lead_character_role).toEqual(leadRole);
     expect(Number(flags.is_youtube) + Number(flags.is_tiktok)).toBe(1);
     expect(flags.is_web).toBe(false);
     expect(await attempts.find(({ status }) => status === 409)!.json()).toMatchObject({
@@ -104,6 +110,12 @@ describe("Drama Trailers", () => {
   });
 
   it.each([
+    { lead_character_role: undefined },
+    { lead_character_role: null },
+    { lead_character_role: { th: " \t", en: "Vendor" } },
+    { lead_character_role: { th: "แม่ค้า", en: 42 } },
+    { lead_character_role: { th: "แม่ค้า", en: "Vendor", fr: "Vendeuse" } },
+    { lead_people_id: "phak-phakathon" },
     { id: null },
     { month: 13 },
     { year: 0 },
@@ -123,6 +135,21 @@ describe("Drama Trailers", () => {
   ])("rejects invalid create fields %j", async (fields) => {
     expect((await api(base, jsonBody({ ...trailer, drama_trailer_id: "invalid-drama", ...fields }))).status).toBe(400);
     expect((await api(`${base}/invalid-drama`)).status).toBe(404);
+  });
+
+  it("keeps the bilingual role required in D1", async () => {
+    const path = "required-role";
+    expect((await api(base, jsonBody({ ...trailer, drama_trailer_id: path }))).status).toBe(201);
+    const update = env.DB.prepare("UPDATE drama_trailers SET lead_character_role = ? WHERE drama_trailer_id = ?");
+    await expect(update.bind(null, path).run()).rejects.toThrow(/DRAMA_LEAD_ROLE_REQUIRED/);
+    for (const invalid of [{ th: "แม่ค้า" }, { th: "แม่ค้า", en: "\t\u00a0" }, { th: "แม่ค้า", en: "Vendor", fr: "Vendeuse" }]) {
+      await expect(update.bind(JSON.stringify(invalid), path).run()).rejects.toThrow(/check constraint/i);
+    }
+    const columns = (await env.DB.prepare("PRAGMA table_info(drama_trailers)").all<{ name: string }>()).results
+      .map(({ name }) => name).filter((name) => !["id", "drama_trailer_id", "lead_character_role"].includes(name)).join(", ");
+    await expect(env.DB.prepare(`INSERT INTO drama_trailers (drama_trailer_id, ${columns})
+      SELECT 'missing-role', ${columns} FROM drama_trailers WHERE drama_trailer_id = ?`).bind(path).run())
+      .rejects.toThrow(/DRAMA_LEAD_ROLE_REQUIRED/);
   });
 
   it("checks merged scene references and supports a draft with an unselected song", async () => {
@@ -171,7 +198,7 @@ describe("Drama Trailers", () => {
   });
 
   it("requires the existing REST credential on collection, item, and mutation routes", async () => {
-    for (const path of [base, item, `${base}/search`, `${base}/statistics`]) {
+    for (const path of [base, item, `${base}/search`, `${base}/statistics`, "/api/drama/trailers"]) {
       expect((await api(path, {}, null)).status).toBe(401);
     }
     expect((await api(base, jsonBody(trailer), "wrong-token")).status).toBe(401);

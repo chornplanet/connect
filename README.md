@@ -540,6 +540,12 @@ ineligible reference, and a deleted trailer can be restored once its existing
 references are eligible again. Deleting the trailer remains possible. Trailer operations do not
 change People or Songs or advance the People change feed.
 
+Migration `0006_drama_trailer_lead_character_role.sql` adds
+`lead_character_role` as checked JSON. `people_id[0]` identifies the lead;
+the field describes that character's role or occupation in this story and
+is independent of Population `role`. Send `{"th":"ไรเดอร์ส่งอาหาร","en":"Food Delivery Rider"}`:
+both values are trimmed, nonblank strings of up to 200 characters.
+
 Send the trailer object directly on REST create, omitting `id` and `meta`.
 Single-record REST and MCP responses use `{ data: { drama_trailer, meta } }`,
 with the assigned numeric `id` inside `drama_trailer` and `version`,
@@ -568,7 +574,7 @@ publication flags are returned as native objects, arrays, and booleans.
   changes the flags or publishes anything.
 
 Creates require `drama_trailer_id`, `title_th`, `title_en`, `year`, `month`,
-`original_news_source`, `people_id`, `category`, `sub_category`, `genre`,
+`original_news_source`, `people_id`, `lead_character_role`, `category`, `sub_category`, `genre`,
 `inspiration`, `plot`, `storyboard`, `concluding_remarks`, `soundtrack`, and
 `status`. `category` and `sub_category` are nonblank labels, with no enum or
 default. `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
@@ -579,9 +585,9 @@ contains aggregate counts.
 
 ### REST and MCP
 
-REST paths below are relative to `/api/drama/trailers`. MCP uses `/mcp` and
-the existing `people:read` / `people:write` scopes. There is no
-`/v1/drama/trailer` route.
+REST paths below are relative to `/v1/drama/trailers`; `/api/drama/trailers`
+continues to serve the same contract. MCP uses `/mcp` and the existing
+`people:read` / `people:write` scopes.
 
 | REST | MCP | Behavior |
 | --- | --- | --- |
@@ -612,10 +618,14 @@ three), and `no_channel`.
 
 Fetch the record before updating, deleting, or restoring. Pass `If-Match`
 or `?version=` to REST and `version` to MCP. PATCH replaces any supplied
-nested object or array as a whole. Missing versions return
+nested object or array as a whole. A patch may omit `lead_character_role`;
+when supplied it must contain both translations. Review the role when changing
+the first cast member. Missing versions return
 `428 PRECONDITION_REQUIRED`; stale versions return `409 VERSION_CONFLICT` with
 `details.current_version`. Re-read and review before retrying. Ineligible cast
 or unavailable songs return `400 INVALID_DRAMA_CAST` or `400 INVALID_SONG`.
+A missing role or invalid translation is a validation error; the D1
+required-role guard reports `400 INVALID_LEAD_CHARACTER_ROLE`.
 Duplicate IDs return `409 DUPLICATE_DRAMA_TRAILER_ID`; restoring an already
 active trailer returns `409 DRAMA_TRAILER_NOT_DELETED`.
 
@@ -642,22 +652,35 @@ The same validation runs on REST and MCP writes; there is no dry-run tool.
 
 ```sh
 curl -H "Authorization: Bearer $API_TOKEN" \
-  'http://127.0.0.1:8787/api/drama/trailers?year=2026&is_web=true'
+  'http://127.0.0.1:8787/v1/drama/trailers?year=2026&is_web=true'
 
 curl -X PATCH -H "Authorization: Bearer $API_TOKEN" \
   -H 'Content-Type: application/json' -H 'If-Match: "1"' \
   -d '{"status":"produced"}' \
-  'http://127.0.0.1:8787/api/drama/trailers/example-trailer'
+  'http://127.0.0.1:8787/v1/drama/trailers/example-trailer'
 ```
 
 ### Migration and reference registration
 
-Run `pnpm db:migrate:local` and `pnpm test` first. The tests use the reference
-storyboard and stand-in People/Songs rows in isolated D1. The migrations do
-not insert editorial content. For an explicitly approved production release,
-capture a D1 recovery bookmark, confirm `0005` is pending, apply it with
-`pnpm db:migrate:remote`, and deploy the verified `main` Worker. Verify People,
-Songs, and Drama Trailer REST and MCP reads and unauthorized responses.
+Run `pnpm db:migrate:local` and `pnpm test` first. For an approved production
+release, pause Drama writes, take a private D1 export and a Time Travel
+bookmark, and confirm `0006` is the only pending migration. Apply it with
+`pnpm db:migrate:remote` before deploying the verified `main` Worker. The
+migration matches existing IDs and first cast members against the reviewed
+roles below. It aborts if any row is unmatched and preserves metadata and
+historical change-log snapshots. The old Worker cannot create trailers once
+the migration has applied.
+
+| Drama Trailer ID | Thai | English |
+| --- | --- | --- |
+| `after-the-rain` | เจ้าของร้านอาหาร | Restaurant Owner |
+| `every-step-still-matters` | อดีตเกษตรกร | Former Farmer |
+| `for-the-one-who-waits` | แม่ค้าขายอาหาร | Food Vendor |
+| `the-day-no-one-sees-us` | ผู้สำเร็จการศึกษาใหม่ที่กำลังหางาน | Recent Graduate Seeking Work |
+
+Before resuming writes, verify authenticated REST and MCP reads and discovery,
+check the published flags and ordered cast against the backup, and confirm no
+migrations are pending.
 
 To register the reference after the migration, verify the existing active
 Drama cast `phak-phakathon`, `min-minthida` and active song

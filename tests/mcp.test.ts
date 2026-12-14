@@ -432,8 +432,11 @@ describe("People MCP", () => {
       }
       expect(drama.drama_contract.create).toMatchObject({
         additionalProperties: false,
-        required: expect.arrayContaining(["storyboard", "people_id", "original_news_source"]),
-        properties: { is_web: { type: "boolean", default: false } },
+        required: expect.arrayContaining(["storyboard", "people_id", "lead_character_role", "original_news_source"]),
+        properties: {
+          is_web: { type: "boolean", default: false },
+          lead_character_role: { type: "object", required: ["th", "en"], additionalProperties: false },
+        },
       });
       expect(drama.drama_contract.create.properties).not.toHaveProperty("publication");
       expect(drama.drama_contract.create.properties).not.toHaveProperty("tagline_th");
@@ -465,6 +468,9 @@ describe("People MCP", () => {
     expect((await call("get_person", { people_id: drama_trailer.people_id[0] }, dot)).result.structuredContent.data)
       .toMatchObject({ person: { is_drama: true }, meta: { deleted_at: null } });
     expect((await call("check_duplicate_drama_trailer", args, dot)).result.structuredContent.data.duplicate).toBe(false);
+    const { lead_character_role: _role, ...withoutRole } = drama_trailer;
+    const rejected = await call("create_drama_trailer", { drama_trailer: withoutRole });
+    expect(rejected.error ?? rejected.result?.isError).toBeTruthy();
     const created = (await call("create_drama_trailer", { drama_trailer })).result.structuredContent;
     expect(created.data).toMatchObject({ drama_trailer, meta: { version: 1 } });
     const path = `/api/drama/trailers/${drama_trailer_id}`;
@@ -475,8 +481,9 @@ describe("People MCP", () => {
     expect((await call("list_drama_trailers", { is_web: true }, dot)).result.structuredContent.data).toContainEqual(created.data);
     expect((await call("search_drama_trailers", { q: "หลังฝน", is_tiktok: true }, dot)).result.structuredContent.data)
       .toContainEqual(created.data);
-    expect((await call("update_drama_trailer", { ...args, version: created.data.meta.version, patch: { is_web: false } })).result.structuredContent.data)
-      .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true }, meta: { version: 2 } });
+    const lead_character_role = { th: "เจ้าของร้านอาหารร่วม", en: "Restaurant Co-owner" };
+    expect((await call("update_drama_trailer", { ...args, version: created.data.meta.version, patch: { is_web: false, lead_character_role } })).result.structuredContent.data)
+      .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true, lead_character_role }, meta: { version: 2 } });
     expect((await call("get_drama_trailer", args, dot)).result.structuredContent.data)
       .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true }, meta: { version: 2 } });
     expect((await call("delete_drama_trailer", { ...args, version: 1 })).result.structuredContent.error)

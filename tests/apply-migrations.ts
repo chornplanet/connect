@@ -1,12 +1,15 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import { expect } from "vitest";
+import afterTheRain from "./fixtures/after-the-rain.json";
 import peopleSeed from "./fixtures/people.seed.json";
 import { populationNameSnapshotSql, prepareNameKeyBackfill } from "../src/lib/name-key-backfill";
 
 const [createMigration, apiMigration, ...laterMigrations] = env.TEST_MIGRATIONS;
+const roleMigration = laterMigrations.find(({ name }) => name === "0006_drama_trailer_lead_character_role.sql");
 
-if (!createMigration || !apiMigration || !laterMigrations.length) {
-  throw new Error("Expected the legacy, API, and name-key migrations.");
+if (!createMigration || !apiMigration || !roleMigration) {
+  throw new Error("Expected the legacy, API, and lead role migrations.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -44,7 +47,37 @@ if (Number(existing?.total ?? 0) === 0) {
   }
 }
 
-await applyD1Migrations(env.DB, [apiMigration, ...laterMigrations]);
+const roleMigrationIndex = laterMigrations.indexOf(roleMigration);
+await applyD1Migrations(env.DB, [apiMigration, ...laterMigrations.slice(0, roleMigrationIndex)]);
+
+if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(roleMigration.name).first())) {
+  const { drama_trailer_id, people_id: [lead], lead_character_role } = afterTheRain;
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO population (people_id, gendercide, is_drama, th_info, en_info)
+      VALUES (?, 'm9999', 1, '{"nickname":"ทดสอบ","firstname":"บทบาท"}', '{"nickname":"Legacy","firstname":"Role"}')`).bind(lead),
+    env.DB.prepare(`INSERT INTO drama_trailers (
+      drama_trailer_id, title_th, title_en, year, month, original_news_source, category, sub_category,
+      genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status, is_web,
+      title_th_key, title_en_key, search_key, created_at, updated_at
+    ) VALUES (?, ?, ?, 2026, 12, '{}', 'test', 'test', '[]', 'test', ?, ?, 'test',
+      '{"song_id":null}', 'published', 1, 'test', 'test', 'test', '2026-01-01', '2026-01-01')`)
+      .bind(drama_trailer_id, afterTheRain.title_th, afterTheRain.title_en, afterTheRain.plot, JSON.stringify(afterTheRain.storyboard)),
+    env.DB.prepare("INSERT INTO drama_trailer_people VALUES (?, ?, 1)").bind(drama_trailer_id, lead),
+    env.DB.prepare("UPDATE population SET is_drama = 0 WHERE people_id = ?").bind(lead),
+  ]);
+  const row = env.DB.prepare("SELECT * FROM drama_trailers WHERE drama_trailer_id = ?").bind(drama_trailer_id);
+  const before = await row.first();
+  await applyD1Migrations(env.DB, [roleMigration]);
+  expect(await row.first()).toEqual({ ...before, lead_character_role: JSON.stringify(lead_character_role) });
+  expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
+    .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM drama_trailer_people WHERE drama_trailer_id = ?").bind(drama_trailer_id),
+    env.DB.prepare("DELETE FROM drama_trailers WHERE drama_trailer_id = ?").bind(drama_trailer_id),
+    env.DB.prepare("DELETE FROM population WHERE people_id = ?").bind(lead),
+  ]);
+}
+await applyD1Migrations(env.DB, laterMigrations.slice(roleMigrationIndex + 1));
 const { results } = await env.DB.prepare(populationNameSnapshotSql).all();
 const { statements } = prepareNameKeyBackfill(results);
 if (!statements) throw new Error("Fixture contains invalid or colliding normalized names.");

@@ -17,6 +17,7 @@
     "country_code": "TH"
   },
   "people_id": ["phak-phakathon", "min-minthida"],
+  "lead_character_role": { "th": "เจ้าของร้านอาหาร", "en": "Restaurant Owner" },
   "category": "natural-disaster",
   "sub_category": "flood-recovery",
   "genre": ["family-drama", "social-drama", "inspirational"],

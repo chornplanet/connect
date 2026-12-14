@@ -20,7 +20,7 @@ async function register() {
     throw new RegistrationError("The file must contain a lowercase kebab-case drama_trailer_id.");
   }
   const trailer = { is_youtube: false, is_tiktok: false, is_web: false, ...input };
-  const collection = "/api/drama/trailers";
+  const collection = "/v1/drama/trailers";
   const item = `${collection}/${encodeURIComponent(trailer.drama_trailer_id)}?include_deleted=true`;
 
   async function request(path, allowed, body) {
