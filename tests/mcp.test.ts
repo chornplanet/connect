@@ -39,9 +39,9 @@ async function challenge(value: string) {
     .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-async function authorizeUrl(clientId: string, scope: string, redirect = redirectUri) {
+async function authorizeUrl(clientId: string, scope: string, redirect = redirectUri, target = resource) {
   return `/oauth/authorize?${new URLSearchParams({
-    client_id: clientId, redirect_uri: redirect, response_type: "code", scope, resource,
+    client_id: clientId, redirect_uri: redirect, response_type: "code", scope, resource: target,
     code_challenge: await challenge(verifier), code_challenge_method: "S256", state: "client-state",
   })}`;
 }
@@ -56,12 +56,12 @@ function exchange(clientId: string, code: string, codeVerifier = verifier, targe
   });
 }
 
-async function issueToken(scopes: string[], userId: string) {
+async function issueToken(scopes: string[], userId: string, target = resource) {
   const oauth = authorizationServer(new URL(resource)).getOAuthApi(bindings);
   const { clientId } = await oauth.createClient({ redirectUris: [redirectUri], tokenEndpointAuthMethod: "none" });
-  const request = await oauth.parseAuthRequest(new Request(origin + await authorizeUrl(clientId, scopes.join(" "))));
+  const request = await oauth.parseAuthRequest(new Request(origin + await authorizeUrl(clientId, scopes.join(" "), redirectUri, target)));
   const { redirectTo } = await oauth.completeAuthorization({ request, userId, scope: scopes, metadata: {}, props: {} });
-  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!);
+  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!, verifier, target);
   expect(response.status).toBe(200);
   const { access_token, refresh_token } = await response.json<{ access_token: string; refresh_token: string }>();
   return { headers: { Authorization: `Bearer ${access_token}` }, refresh_token, clientId };
@@ -75,7 +75,7 @@ beforeAll(async () => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function rpc(method: string, params: object, auth: HeadersInit = {}, modern = false, overrides = {}, legacyVersion = "2025-11-25") {
+function rpc(method: string, params: object, auth: HeadersInit = {}, modern = false, overrides = {}, legacyVersion = "2025-11-25", path = "/mcp") {
   const headers = new Headers(auth);
   headers.set("Accept", negotiation.Accept);
   headers.set("Content-Type", "application/json");
@@ -94,7 +94,7 @@ function rpc(method: string, params: object, auth: HeadersInit = {}, modern = fa
   } else if (method !== "initialize") {
     headers.set("MCP-Protocol-Version", legacyVersion);
   }
-  return route("/mcp", {
+  return route(path, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -444,7 +444,7 @@ describe("People MCP", () => {
       const drama = await discover({ domain: "drama" }, credential);
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.1.0", schema_version: "2.1.1",
+        api_version: "2.1.0", schema_version: "2.2.0",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
@@ -477,6 +477,131 @@ describe("People MCP", () => {
       expect(response.error).toBeUndefined();
       expect(response.result.structuredContent).toBeDefined();
     }
+  });
+
+  const domainCases = [
+    {
+      name: "people", group: "people", dotCount: 7, other: "get_song",
+      read: "get_population_statistics",
+      write: { name: "create_person", arguments: { person: personPayload("DeniedDomain") } },
+      tools: "search_people get_person list_people check_duplicate_person get_available_people get_population_statistics create_person update_person assign_person_to_project",
+    },
+    {
+      name: "music", group: "songs", dotCount: 6, other: "get_drama_trailer",
+      read: "get_song_statistics",
+      write: { name: "delete_song", arguments: { song_id: "missing-song", version: 1 } },
+      tools: "get_song search_songs list_songs check_duplicate_song get_song_statistics create_song update_song delete_song restore_song",
+    },
+    {
+      name: "drama", group: "drama", dotCount: 11, other: "get_person",
+      read: "get_drama_content_statistics",
+      write: { name: "delete_drama_content", arguments: { drama_trailer_id: "missing-trailer", language: "en", etag: '"unused:revision"' } },
+      tools: "get_drama_trailer list_drama_trailers search_drama_trailers check_duplicate_drama_trailer get_drama_trailer_statistics create_drama_trailer update_drama_trailer delete_drama_trailer restore_drama_trailer get_drama_content get_bilingual_drama_content list_drama_contents check_duplicate_drama_content get_drama_content_statistics create_drama_content update_drama_content delete_drama_content restore_drama_content",
+    },
+  ] as const;
+
+  it.each(domainCases)("isolates discovery, authorization and invocation for /mcp/$name", async (domain) => {
+    const path = `/mcp/${domain.name}`;
+    const target = `${origin}${path}`;
+    const metadata = `/.well-known/oauth-protected-resource${path}`;
+    expect(await (await route(metadata)).json()).toMatchObject({ resource: target, authorization_servers: [origin] });
+    expect(await (await route(`/.well-known/oauth-authorization-server${path}`)).json()).toMatchObject({ issuer: origin });
+    const send = (method: string, params: object, auth: HeadersInit = {}, modern = false) =>
+      rpc(method, params, auth, modern, {}, "2025-11-25", path);
+    const anonymous = await send("tools/list", {});
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("WWW-Authenticate")).toContain(`${origin}${metadata}`);
+    expect((await send("tools/list", {}, writer)).status).toBe(401);
+
+    const readonly = await issueToken(["people:read"], "1001", target);
+    const writable = await issueToken(["people:read", "people:write"], "177541703", target);
+    expect((await rpc("tools/list", {}, writable.headers)).status).toBe(401);
+    for (const other of domainCases.filter(({ name }) => name !== domain.name)) {
+      expect((await rpc("tools/list", {}, writable.headers, false, {}, "2025-11-25", `/mcp/${other.name}`)).status).toBe(401);
+    }
+    const refresh = await route("/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: writable.clientId,
+        refresh_token: writable.refresh_token, resource }),
+    });
+    expect(refresh.status).toBe(400);
+    expect(await refresh.json()).toMatchObject({ error: "invalid_target" });
+
+    const expected = ["get_connect_capabilities", ...domain.tools.split(" ")].sort();
+    expect(expected.length).toBeLessThanOrEqual(28);
+    for (const modern of [false, true]) {
+      for (const auth of [writable.headers, readonly.headers, dot]) {
+        const { result: { tools, nextCursor } } = await responseBody(await send("tools/list", {}, auth, modern));
+        expect(nextCursor).toBeUndefined();
+        const names = tools.map(({ name }: { name: string }) => name);
+        expect(new Set(names).size).toBe(names.length);
+        if (auth === dot) {
+          expect(names).toHaveLength(domain.dotCount);
+          expect(expected).toEqual(expect.arrayContaining(names));
+          expect(tools.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint)).toBe(true);
+        } else {
+          expect([...names].sort()).toEqual(expected);
+        }
+        const params = { name: "get_connect_capabilities", arguments: { domain: domain.group } };
+        const { result: { structuredContent: catalog } } = await responseBody(await send("tools/call", params, auth, modern));
+        expect(catalog).toMatchObject({
+          server: { name: `chorn-planet-${domain.name}`, version: "2.2.0" },
+          active_domain: domain.name, max_tool_count: 28, registered_tool_count: tools.length,
+        });
+        expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+        for (const [i, tool] of catalog.tools.entries()) {
+          expect(tool.inputSchema).toEqual(tools[i].inputSchema);
+          expect(tool.outputSchema).toEqual(tools[i].outputSchema);
+          expect(tool.authorized).toBe(tool.access === "read" || auth === writable.headers);
+        }
+      }
+    }
+
+    const read = await responseBody(await send("tools/call", { name: domain.read, arguments: {} }, readonly.headers));
+    expect(read.result.isError).toBeFalsy();
+    const outside = await responseBody(await send("tools/call", { name: domain.other, arguments: {} }, writable.headers));
+    expect(outside.error ?? outside.result?.isError).toBeTruthy();
+    const mismatch = await responseBody(await send("tools/call", {
+      name: "get_connect_capabilities", arguments: { domain: "connect" },
+    }, writable.headers));
+    expect(mismatch.result.structuredContent.error.code).toBe("MCP_DOMAIN_MISMATCH");
+    const denied = await responseBody(await send("tools/call", domain.write, readonly.headers));
+    expect(denied.result.structuredContent.error.code).toBe("INSUFFICIENT_SCOPE");
+    expect((await send("tools/call", domain.write, readonly.headers, true)).status).toBe(403);
+  });
+
+  it("does not expose unimplemented domain endpoints", async () => {
+    expect((await rpc("tools/list", {}, writer, false, {}, "2025-11-25", "/mcp/future-story")).status).toBe(404);
+    expect((await route("/.well-known/oauth-protected-resource/mcp/future-story")).status).toBe(404);
+  });
+
+  it("validates master-data references and uses the shared R2 service from the Drama endpoint", async () => {
+    const path = "/mcp/drama";
+    const grant = await issueToken(["people:read", "people:write"], "177541703", `${origin}${path}`);
+    const callDrama = async (name: string, args: object) =>
+      (await responseBody(await rpc("tools/call", { name, arguments: args }, grant.headers, false, {}, "2025-11-25", path))).result.structuredContent;
+    const { id: _id, ...reference } = afterTheRain;
+    const drama_trailer_id = "scoped-drama-parent";
+    const trailer = {
+      ...reference, drama_trailer_id,
+      people_id: [peopleSeed.find((person) => person.is_drama)!.people_id],
+    };
+    const noSong = { song_id: null, music_version: null, selection_reason: null, matching_lyrics: [] };
+    expect((await callDrama("create_drama_trailer", {
+      drama_trailer: { ...trailer, people_id: ["unknown-person"], soundtrack: noSong },
+    })).error.code).toBe("INVALID_DRAMA_CAST");
+    expect((await callDrama("create_drama_trailer", { drama_trailer: trailer })).error.code).toBe("INVALID_SONG");
+    const created = await callDrama("create_drama_trailer", { drama_trailer: {
+      ...trailer, soundtrack: noSong,
+    } });
+    expect(created.data.drama_trailer.drama_trailer_id).toBe(drama_trailer_id);
+    for (const language of ["th", "en"] as const) {
+      const drama_content = contentPayload(drama_trailer_id, language);
+      expect((await callDrama("create_drama_content", { drama_content })).data.drama_content).toEqual(drama_content);
+    }
+    const bilingual = await callDrama("get_bilingual_drama_content", { drama_trailer_id });
+    expect(bilingual.data.complete).toBe(true);
+    expect(await (await api(`/v1/drama/contents/${drama_trailer_id}`)).json()).toEqual(bilingual);
   });
 
   it("shares Drama Trailer data and write checks across REST and MCP", async () => {

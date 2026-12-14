@@ -24,6 +24,26 @@
 - Verify existing records and entity relationships before writing. For Drama, check that cast members are active and `is_drama=true`, and that any selected song is active. Check for duplicates before create and fetch the current record version before updates. Re-read and review on a version conflict.
 - Verify persisted data after a successful write and only then report completion. Report unsupported capabilities, missing input, or unsuccessful calls explicitly instead of submitting speculative data.
 
+## Domain-based MCP Architecture
+
+Chorn Planet Connect uses domain-specific MCP endpoints to reduce tool context
+overhead, establish clear boundaries for AI applications, and support expansion.
+
+- Assign each tool to its business domain. Each dedicated endpoint has its own
+  catalog and may expose at most 28 tools, including capability discovery.
+- Reuse handlers, validation, authentication, authorization, and data-access
+  services. Resolve cross-domain relationships through shared services and
+  verified identifiers.
+- Use REST for application-to-application communication and MCP for AI and
+  System Intelligence (SI) integrations.
+- D1 is the source of truth for structured master data. R2 is authoritative for
+  designated content documents and media. Do not duplicate authoritative stores.
+- Apply this standard to new domains. Preserve compatibility where practical;
+  `/mcp` remains the legacy aggregate and is exempt from the domain limit.
+
+This is a permanent architectural decision, regardless of how OpenAI Support
+Case #22946923 is resolved.
+
 ## Production
 
 - Worker: `d1-sqlite`; D1 binding: `DB` (`chornplanet`); domain: `https://connect.chornplanet.com`.

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "2.1.1" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "2.2.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),

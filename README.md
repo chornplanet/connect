@@ -3,7 +3,7 @@
 Cloudflare Worker for Chorn Planet People, Songs, Drama Trailers, and Drama Contents.
 
 D1 is the source of truth for People, Songs, and Drama Trailers. R2 is the source
-of truth for Drama Contents JSON. Applications use REST and AI clients use `/mcp`;
+of truth for Drama Contents JSON. Applications use REST and AI clients use domain-specific MCP endpoints;
 both use the same validation and services. People mutations feed cursor-based
 synchronization; Songs and Drama Trailers keep their atomic audit history in D1.
 
@@ -57,10 +57,30 @@ Worker secret/environment binding and are never returned in responses.
 
 ## MCP
 
-Use Streamable HTTP at `https://connect.chornplanet.com/mcp`. The Worker supports the
-current stateless protocol and `initialize` for older Streamable HTTP clients.
-Each request carries one JSON-RPC message. Applications use the REST API; AI
-integrations use MCP. Both use shared validation and services.
+Use Streamable HTTP with the endpoint for the integration's domain. The same
+Worker serves them all, with shared validation and business services.
+
+| Connector | URL | OAuth tools | Read-only key tools |
+| --- | --- | ---: | ---: |
+| Chorn Planet People | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
+| Chorn Planet Music | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
+| Chorn Planet Drama | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
+| Chorn Planet Connect — Legacy | `https://connect.chornplanet.com/mcp` | 37 | 22 |
+
+People manages the [People registry](#people-tools), Music manages the [Songs
+catalog](#songs), and Drama manages present-world [Drama Trailers](#drama-trailers)
+and [Drama Contents](#drama-contents). Every catalog includes
+`get_connect_capabilities`. Future Story is a separate domain. Drama validates
+cast and soundtrack references in D1 through shared services; publication
+documents stay in R2.
+
+Dedicated endpoints have a permanent 28-tool limit, including discovery, to
+reduce tool context overhead and keep unrelated operations out of integrations.
+This is a Connect standard independent of OpenAI Support Case #22946923.
+Prefer domain endpoints for new ChatGPT, Codex, Dot, and System Intelligence
+integrations. The backward-compatible `/mcp` aggregate is exempt from the limit.
+When a domain approaches 28, review its responsibilities and consider a
+dedicated subdomain.
 
 ### Discover tools and schemas
 
@@ -70,37 +90,45 @@ advertise their success `outputSchema`; check `isError` before interpreting
 `structuredContent` as a successful result. Runtime checks enforce
 relationships and cross-field rules described in the schemas.
 
-The Worker builds the same credential-specific registry for each authenticated
-request. The SDK serves `tools/list` and dispatches `tools/call` from that
+The Worker builds the endpoint's credential-specific registry from one
+canonical set of definitions. The SDK serves `tools/list` and dispatches `tools/call` from that
 registry. There is one unpaginated catalog response with `Cache-Control: no-store`.
 Legacy clients use `initialize`; newer stateless clients use `server/discover`.
 The server advertises `tools.listChanged: false` because it has no persistent
 stream to send `notifications/tools/list_changed`.
 
-Call `get_connect_capabilities` with `{}` for the catalog or with
-`{"domain":"drama"}` for the Drama contracts, examples, and error recovery.
-It reports the API and MCP schema versions and whether the current credential
-authorizes each listed tool. The contract is generated from the same Zod
+Call `get_connect_capabilities` with `{}` for the current catalog and contracts.
+Dedicated endpoints reject unrelated `domain` filters. The legacy endpoint
+still supports filters such as `{"domain":"drama"}`; the Music tool group's
+filter remains `"songs"`. Capabilities report `active_domain`,
+`max_tool_count`, `registered_tool_count`, versions, and whether the current
+credential authorizes each listed tool. The count is for the full endpoint
+catalog under that credential, before any optional legacy filter. The contract is generated from the same Zod
 schemas used by the tools. MCP schema version follows the server version.
 D1 records use `meta.version`; Drama Contents uses `meta.write_etag`. Applications can
 use [`openapi.yaml`](./openapi.yaml) for the REST contract.
 
-The catalog includes 9 People tools, 9 [Songs tools](#songs), 9
-[Drama Trailer tools](#drama-trailers), 9 [Drama Contents tools](#drama-contents),
-and the discovery tool. An OAuth catalog advertises **37** tools. The OAuth
-token needs `people:read` to list or call tools and `people:write` in addition
+The OAuth token needs `people:read` to list or call tools and `people:write` in addition
 to execute writes. Read-scope OAuth clients can see write tools with their
 step-up requirements, but calls are denied without the required scope. The
-separate read-only `X-API-Key` catalog lists **22** tools and omits writes.
+separate read-only `X-API-Key` catalogs omit writes.
+
+#### Install in ChatGPT
+
+Add a custom MCP connector for each domain URL above, select OAuth, and
+complete GitHub authorization separately for each. In a new conversation,
+select the connector and try `get_connect_capabilities` with `{}` and a
+read operation. For Drama, use `get_bilingual_drama_content` with
+`{"drama_trailer_id":"the-day-no-one-sees-us"}`.
 
 #### Troubleshoot a stale ChatGPT catalog
 
 1. Connect an independent Streamable HTTP client, such as
    [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector), to
-   the exact `/mcp` URL using OAuth. Record the negotiated protocol, server
+   the exact endpoint URL using OAuth. Record the negotiated protocol, server
    version, tool count, and any `nextCursor` from `tools/list`. Compare the
    listed Drama names and schemas with `get_connect_capabilities` using
-   `{"domain":"drama"}` on the same connection. Confirm that
+   `{}` on the same domain connection. Confirm that
    `get_bilingual_drama_content` can read `the-day-no-one-sees-us`.
 2. A 28-tool catalog matches the release before Drama Contents. If the direct
    authenticated response has 37 tools but ChatGPT has 28, check the installed
@@ -142,8 +170,12 @@ and MCP readers.
   The Worker issues and verifies its own resource-bound tokens using Workers
   OAuth Provider and `OAUTH_KV`. It supports authorization code with S256 PKCE,
   Client ID Metadata Documents (CIMD), and Dynamic Client Registration (DCR).
-  Discovery is at `/.well-known/oauth-authorization-server` and
-  `/.well-known/oauth-protected-resource/mcp`. Both advertise `people:read`
+  The issuer is shared at `/.well-known/oauth-authorization-server`. Each
+  endpoint has its own protected-resource metadata, for example
+  `/.well-known/oauth-protected-resource/mcp/drama`. Pass the exact MCP URL
+  as the OAuth `resource`. Tokens cannot be reused for another endpoint;
+  requests without a resource indicator still default to legacy `/mcp`.
+  Metadata advertises `people:read`
   and `people:write`. The default and minimum required scope is `people:read`.
   Read-only accounts should request only that scope. Writes require an
   approved account and a grant including both scopes.
@@ -794,7 +826,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI is `2.1.0`; the MCP server and capability schema are `2.1.1`.
+REST/OpenAPI is `2.1.0`; the MCP server and capability schema are `2.2.0`.
 
 | REST | MCP |
 | --- | --- |

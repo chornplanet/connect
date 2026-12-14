@@ -1,6 +1,6 @@
 import { McpServer, requireScopes, type AuthInfo, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { errorPayload, isApiError } from "../lib/errors";
+import { ApiError, errorPayload, isApiError } from "../lib/errors";
 import { escapeLike, MAX_BODY_BYTES } from "../lib/http";
 import {
   dramaContentBilingualResult, dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPage, dramaContentPatch,
@@ -50,6 +50,7 @@ import {
 } from "../services/drama-trailer.service";
 import { READ_SCOPE, WRITE_SCOPE } from "./auth";
 import { capabilityGuide, capabilityInput, connectInstructions, connectServerInfo, type CapabilityDomain } from "./capabilities";
+import { MAX_DOMAIN_TOOLS, type McpEndpoint } from "./domains";
 
 const projectSchema = z.enum(Object.keys(PROJECT_FLAGS) as (keyof typeof PROJECT_FLAGS)[]);
 const version = z.number().int().min(1).describe("The record's current meta.version.");
@@ -136,12 +137,15 @@ export function connectMcpServer(
   credentials: { kind: "dot" } | { kind: "oauth"; auth: AuthInfo },
   era: "legacy" | "modern",
   requestId: string,
+  endpoint: McpEndpoint,
 ) {
   const { DB: db } = env;
-  const server = new McpServer(connectServerInfo, {
+  const serverInfo = { ...connectServerInfo, name: endpoint.name };
+  const server = new McpServer(serverInfo, {
     instructions: connectInstructions,
     capabilities: { tools: { listChanged: false } },
   });
+  const configuredNames = new Set<string>();
   const catalog: Array<{
     name: string;
     description: string;
@@ -161,6 +165,12 @@ export function connectMcpServer(
     write = false,
     outputSchema?: z.ZodType,
   ) {
+    if (endpoint.group && domain !== endpoint.group && domain !== "connect") return;
+    if (configuredNames.has(name)) throw new Error(`Duplicate MCP tool: ${name}`);
+    configuredNames.add(name);
+    if (endpoint.group && configuredNames.size > MAX_DOMAIN_TOOLS) {
+      throw new Error(`${endpoint.domain} exceeds the ${MAX_DOMAIN_TOOLS}-tool limit.`);
+    }
     if (write && credentials.kind === "dot") return;
     catalog.push({
       name, description, domain, access: write ? "write" : "read",
@@ -344,16 +354,31 @@ export function connectMcpServer(
       data: await unwrapDramaWrite(dramaWriter(env, identity.drama_trailer_id).changeContent(identity, etag, { operation: "restore" })),
     }), true, dramaContentResult);
 
-  registerTool("connect", "get_connect_capabilities", "Discover the current Connect tool catalog, contracts, and integration guidance.",
-    capabilityInput, async ({ domain }) => ({
-      ...capabilityGuide(domain),
-      tools: catalog.filter((tool) => !domain || tool.domain === domain)
-        .map(({ inputSchema, outputSchema, ...tool }) => ({
-          ...tool,
-          inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
-          ...(outputSchema && { outputSchema: z.toJSONSchema(outputSchema) }),
-        })),
-    }));
+  registerTool("connect", "get_connect_capabilities", "Discover this endpoint's tools, contracts, and integration guidance.",
+    capabilityInput, async ({ domain }) => {
+      if (endpoint.group && domain && domain !== endpoint.group) {
+        throw new ApiError(400, "MCP_DOMAIN_MISMATCH", `This endpoint serves the ${endpoint.domain} catalog. Omit domain to discover it.`);
+      }
+      return {
+        ...capabilityGuide(endpoint.group ?? domain),
+        server: serverInfo,
+        active_domain: endpoint.domain,
+        max_tool_count: endpoint.group ? MAX_DOMAIN_TOOLS : null,
+        registered_tool_count: catalog.length,
+        ...(endpoint.domain === "people" && { people_contract: {
+          storage: "Cloudflare D1", identity: "people_id", update_precondition: "meta.version",
+        } }),
+        ...(endpoint.domain === "music" && { music_contract: {
+          storage: "Cloudflare D1", identity: "song_id", update_precondition: "meta.version",
+        } }),
+        tools: catalog.filter((tool) => endpoint.group || !domain || tool.domain === domain)
+          .map(({ inputSchema, outputSchema, ...tool }) => ({
+            ...tool,
+            inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
+            ...(outputSchema && { outputSchema: z.toJSONSchema(outputSchema) }),
+          })),
+      };
+    });
 
   return server;
 }
