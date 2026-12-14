@@ -1,11 +1,11 @@
 # Chorn Planet Connect
 
-Cloudflare Worker and D1 store for Chorn Planet People and Music.
+Cloudflare Worker and D1 store for Chorn Planet People, Music, and Drama Trailers.
 
-D1 is the single source of truth for People and Songs. Applications use the
+D1 is the single source of truth for People, Songs, and Drama Trailers. Applications use the
 versioned REST API and AI clients use the same data through `/mcp`. People
-mutations feed cursor-based synchronization; Songs keep their own atomic audit
-history.
+mutations feed cursor-based synchronization; Songs and Drama Trailers each keep
+their own atomic audit history.
 
 ## Requirements
 
@@ -45,7 +45,7 @@ curl -H "Authorization: Bearer $API_TOKEN" \
 
 ## Authentication
 
-Every `/v1/*` endpoint requires:
+Every `/v1/*` endpoint and every Drama Trailer REST endpoint requires:
 
 ```http
 Authorization: Bearer <API_TOKEN>
@@ -93,7 +93,7 @@ and MCP readers.
   must also have write permission in the allowlist.
 - **GetDot:** In the MCP Context Connector, set the same URL and configure
   `X-API-Key` using a dedicated secret provisioned as `MCP_DOT_READ_TOKEN`.
-  Only the six read tools are advertised or callable with this credential.
+  Only read tools are advertised or callable with this credential.
   The REST `API_TOKEN` is separate and cannot authenticate to MCP.
 - **Local use:** Set `MCP_RESOURCE_URL=http://127.0.0.1:8787/mcp` in the
   ignored `.dev.vars`. For local browser-based clients, add the exact trusted
@@ -464,6 +464,136 @@ duplicates, POST the approved payload once, read it back, and compare all
 fields and statistics. If a concurrent create returns a duplicate conflict,
 look up the requested ID again and only treat it as success if the active
 record matches. Registration does not change the People record.
+
+## Drama Trailers
+
+Drama Trailers record present-world fictional stories inspired by real issues.
+Keep factual reporting under `original_news_source`, and fictional content
+under `inspiration`, `plot`, and `storyboard`. The API validates structure;
+editorial verification of the source and approval to publish remain separate.
+
+### Storage and contract
+
+Migration `0005_drama_trailers.sql` adds:
+
+| Table | Contents |
+| --- | --- |
+| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, category and sub-category, inspiration, plot, concluding remarks, production status, publication flags, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
+| `drama_trailer_people` | Ordered cast. Foreign keys to the trailer and `population.people_id`; both cast IDs and positions are unique per trailer. Physical deletion of referenced records is restricted. |
+| `drama_trailer_change_log` | Per-version create, update, delete, and restore history, including before/after snapshots and changed fields. Written in the same D1 transaction as the trailer and cast. |
+
+Cast `people_id` is returned as an ordered string array built from
+`drama_trailer_people`. Each ID must refer to an active person with
+`is_drama=true` when the trailer is created, edited, or restored. The selected
+`soundtrack.song_id` references the existing Songs catalog via a foreign key
+derived from the soundtrack JSON. It must be active when set; a draft without
+a selected song can use `song_id: null`. An unavailable cast member or song
+keeps its historical link. An active trailer can be edited to replace an
+ineligible reference, and a deleted trailer can be restored once its existing
+references are eligible again. Deleting the trailer remains possible. Trailer operations do not
+change People or Songs or advance the People change feed.
+
+Send the trailer object directly on REST create, omitting `id` and `meta`.
+Single-record REST and MCP responses use `{ data: { drama_trailer, meta } }`,
+with the assigned numeric `id` inside `drama_trailer` and `version`,
+`created_at`, `updated_at`, and `deleted_at` inside `meta`. The production
+reference JSON is in [`tests/fixtures/after-the-rain.json`](./tests/fixtures/after-the-rain.json);
+its `id: null` placeholder is omitted in create requests. Nested JSON and
+publication flags are returned as native objects, arrays, and booleans.
+
+- IDs are lowercase kebab-case, including after soft deletion. `search`,
+  `statistics`, and `check-duplicate` are reserved. Year is an integer from
+  1–9999, month is 1–12.
+- `original_news_source`: `publisher`, `news_summary`, HTTP(S) `link`,
+  `published_date` and nullable `event_date` (`YYYY-MM-DD`), and a two-letter
+  uppercase `country_code`. Do not infer the event date from the publication date.
+- `storyboard`: one or more `{ image_number, scenes_events, mood }` objects,
+  numbered sequentially from 1 in array order. Use 8–10 for production as a
+  guideline. `genre` is an array of labels.
+- `soundtrack`: `song_id`, `music_version`, `selection_reason`, and an array
+  `matching_lyrics` of `{ section, image_numbers, lyrics }`. Scene references
+  must exist. Without a selected song, send an empty `matching_lyrics` array;
+  `music_version` and `selection_reason` can be `null`. Use the Songs API for
+  song titles, artist metadata, and canonical lyrics.
+- `status`: `draft`, `planned`, `in-production`, `produced`, `published`, or
+  `archived`. `is_youtube`, `is_tiktok`, and `is_web` default to `false`;
+  set them only for actual channel publication. A status change never
+  changes the flags or publishes anything.
+
+### REST and MCP
+
+REST paths below are relative to `/api/drama/trailers`. MCP uses `/mcp` and
+the existing `people:read` / `people:write` scopes.
+
+| REST | MCP | Behavior |
+| --- | --- | --- |
+| `GET /` | `list_drama_trailers` | Paginate, filter, and sort. |
+| `GET /search` | `search_drama_trailers` | Search and apply list filters. |
+| `GET /statistics` | `get_drama_trailer_statistics` | Totals, breakdowns, and publication counts. |
+| `GET /{drama_trailer_id}` | `get_drama_trailer` | Read one record; `include_deleted=true` includes a deleted record. |
+| `POST /check-duplicate` | `check_duplicate_drama_trailer` | Accepts `{ drama_trailer_id }`; includes deleted IDs, does not reserve the ID. |
+| `POST /` | `create_drama_trailer` | Create; MCP accepts `{ drama_trailer }`. |
+| `PATCH /{drama_trailer_id}` | `update_drama_trailer` | Change supplied fields; MCP accepts `{ drama_trailer_id, version, patch }`. |
+| `DELETE /{drama_trailer_id}` | `delete_drama_trailer` | Soft-delete; MCP accepts `{ drama_trailer_id, version }`. |
+| `POST /{drama_trailer_id}/restore` | `restore_drama_trailer` | Restore; MCP accepts `{ drama_trailer_id, version }`. |
+
+List and search accept `year`, `month`, `category`, `sub_category`, `genre`,
+`people_id`, `status`, `is_youtube`, `is_tiktok`, `is_web`, and
+`include_deleted`. REST booleans in query strings use `true` or `false`; JSON
+bodies and MCP use booleans. Sort with `sort=id|drama_trailer_id|title_th|title_en|year|month|created_at|updated_at`
+and `order=asc|desc`. Responses use `{ data, pagination }`; search also echoes
+`query.q`. `q` matches normalized substrings in the Thai and English titles,
+ID, category, sub-category, news summary, inspiration, and plot. REST pages
+default to 20 (max 100), MCP to 5 (max 10).
+
+Statistics report `total`, `active`, `deleted`, and active-only breakdowns
+`by_year`, `by_month` (calendar month across years), `by_category`,
+`by_sub_category`, and `by_status`. The active-only `publication` counts are
+`youtube`, `tiktok`, `web`, `any_channel` (at least one), `all_channels` (all
+three), and `no_channel`.
+
+Fetch the record before updating, deleting, or restoring. Pass `If-Match`
+or `?version=` to REST and `version` to MCP. PATCH replaces any supplied
+nested object or array as a whole. Missing versions return
+`428 PRECONDITION_REQUIRED`; stale versions return `409 VERSION_CONFLICT` with
+`details.current_version`. Re-read and review before retrying. Ineligible cast
+or unavailable songs return `400 INVALID_DRAMA_CAST` or `400 INVALID_SONG`.
+Duplicate IDs return `409 DUPLICATE_DRAMA_TRAILER_ID`; restoring an already
+active trailer returns `409 DRAMA_TRAILER_NOT_DELETED`.
+
+```sh
+curl -H "Authorization: Bearer $API_TOKEN" \
+  'http://127.0.0.1:8787/api/drama/trailers?year=2026&is_web=true'
+
+curl -X PATCH -H "Authorization: Bearer $API_TOKEN" \
+  -H 'Content-Type: application/json' -H 'If-Match: "1"' \
+  -d '{"status":"produced"}' \
+  'http://127.0.0.1:8787/api/drama/trailers/example-trailer'
+```
+
+### Migration and reference registration
+
+Run `pnpm db:migrate:local` and `pnpm test` first. The tests use the reference
+storyboard and stand-in People/Songs rows in isolated D1. The migrations do
+not insert editorial content. For an explicitly approved production release,
+capture a D1 recovery bookmark, confirm `0005` is pending, apply it with
+`pnpm db:migrate:remote`, and deploy the verified `main` Worker. Verify People,
+Songs, and Drama Trailer REST and MCP reads and unauthorized responses.
+
+To register the reference after the migration, verify the existing active
+Drama cast `phak-phakathon`, `min-minthida` and active song
+`tham-yang-wai-pai-tor`, then run with `API_TOKEN` set:
+
+```sh
+node scripts/register-drama-trailer.mjs tests/fixtures/after-the-rain.json
+```
+
+The command defaults to local Connect. An explicitly approved production
+registration can pass `https://connect.chornplanet.com` as the second argument.
+It checks for an existing record including deleted ones, creates via REST if
+absent, and verifies the exact payload and assigned ID. Repeating it with the
+same payload reuses the ID. If a record differs or is deleted, it stops for
+review. The fixture is not a runtime data source.
 
 ## People migrations
 
