@@ -138,7 +138,10 @@ export function connectMcpServer(
   requestId: string,
 ) {
   const { DB: db } = env;
-  const server = new McpServer(connectServerInfo, { instructions: connectInstructions });
+  const server = new McpServer(connectServerInfo, {
+    instructions: connectInstructions,
+    capabilities: { tools: { listChanged: false } },
+  });
   const catalog: Array<{
     name: string;
     description: string;
