@@ -416,7 +416,7 @@ describe("People MCP", () => {
 
   it("shares validated writes, duplicate checks, versions, and change history with REST", async () => {
     const peopleId = "mcp-new-person";
-    const person = personPayload("McpNew", { people_id: peopleId });
+    const person = personPayload("McpNew", { people_id: peopleId, role: "singer" });
     const duplicateArgs = {
       people_id: peopleId,
       th_info: { nickname: person.th_info.nickname, firstname: person.th_info.firstname },
@@ -430,11 +430,16 @@ describe("People MCP", () => {
 
     const clientNumber = await call("create_person", { person: { ...person, id: 9999 } });
     expect(clientNumber.error ?? clientNumber.result?.isError).toBeTruthy();
+    const invalidRole = await call("create_person", { person: { ...person, role: "Singer" } });
+    expect(invalidRole.error ?? invalidRole.result?.isError).toBeTruthy();
     const created = await call("create_person", { person });
     expect(created.result.structuredContent.data.person).toEqual({
       ...person, id: expect.any(Number), gendercide: expect.stringMatching(/^w\d{4,}$/),
     });
     expect(created.result.structuredContent.data.meta.version).toBe(1);
+    const singers = await call("list_people", { role: "singer" }, reader);
+    expect(singers.result.structuredContent.data.map((record: { person: { people_id: string } }) =>
+      record.person.people_id)).toContain(peopleId);
     expect((await call("check_duplicate_person", duplicateArgs)).result.structuredContent.conflict.code)
       .toBe("DUPLICATE_NAME");
 
@@ -450,8 +455,11 @@ describe("People MCP", () => {
       people_id: peopleId, version, patch: { en_info: { gender: "Male" } },
     });
     expect(invalidPatch.result.structuredContent.error.code).toBe("VALIDATION_ERROR");
-    const updated = await call("update_person", { people_id: peopleId, version, patch: { age: 31 } });
+    const updated = await call("update_person", { people_id: peopleId, version, patch: { role: "musician" } });
     expect(updated.result.structuredContent.data.meta.version).toBe(3);
+    expect(updated.result.structuredContent.data.person.role).toBe("musician");
+    const stats = await call("get_population_statistics", {}, reader);
+    expect(stats.result.structuredContent.data.by_role).toContainEqual({ role: "musician", count: 1 });
 
     const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
     const assignment = { people_id: peopleId, version: current.meta.version, project: "drama" };
@@ -467,7 +475,7 @@ describe("People MCP", () => {
     expect(await restRead.json()).toEqual(won.structuredContent);
     const search = await call("search_people", { q: "TestMcpNew", lang: "en" }, dot);
     expect(search.result.structuredContent.data).toEqual([won.structuredContent.data]);
-    const list = await call("list_people", { is_drama: true, sort: "id", order: "desc", limit: 1 }, dot);
+    const list = await call("list_people", { role: "musician", is_drama: true, limit: 1 }, dot);
     expect(list.result.structuredContent.data).toEqual([won.structuredContent.data]);
     const limit = 5;
     const available = await call("get_available_people", { project: "drama", limit }, dot);

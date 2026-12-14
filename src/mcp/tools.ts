@@ -125,7 +125,7 @@ export function peopleMcpServer(
     people_id: peopleIdSchema,
     include_deleted: optionalFlag,
   }), async (input) => ({ data: await getPerson(db, input.people_id, input.include_deleted) }));
-  register("list_people", "List people by project, role, gender, or project flags.", listInput,
+  register("list_people", "List people by project, exact lowercase kebab-case role, gender, or project flags.", listInput,
     (query) => listPeople(db, query));
   register("check_duplicate_person", "Check whether a proposed new person conflicts with an identifier or active name. This does not reserve identifiers.", duplicateInput,
     (input) => checkDuplicatePerson(db, input));
@@ -135,7 +135,7 @@ export function peopleMcpServer(
   }), ({ project, ...page }) => listPeople(db, {
     ...page, sort: "id", order: "asc", [PROJECT_FLAGS[project]]: false,
   }));
-  register("get_population_statistics", "Get current population counts by gender, role, and project, plus age statistics.", z.strictObject({}),
+  register("get_population_statistics", "Get population counts, including every role present in active records, plus age statistics.", z.strictObject({}),
     async () => ({ data: await getStatistics(db) }));
 
   register("create_person", "Create a person in the People JSON Standard. D1 assigns the population number.", z.strictObject({

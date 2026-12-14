@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { ROLES } from "../types/people";
-import { peopleIdSchema } from "./people.schema";
+import { peopleIdSchema, roleValueSchema } from "./people.schema";
 
 export const booleanQuerySchema = z
   .enum(["true", "false"])
@@ -15,7 +14,7 @@ export const listQuerySchema = z
     page: pageSchema,
     limit: limitSchema,
     project: z.string().trim().toLowerCase().min(1).max(100).optional(),
-    role: z.enum(ROLES).optional(),
+    role: roleValueSchema.optional(),
     gender: z
       .enum(["male", "female", "Male", "Female"])
       .transform((value) => value.toLowerCase())

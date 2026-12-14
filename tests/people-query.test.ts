@@ -42,6 +42,12 @@ describe("listing, search, and statistics", () => {
     expect(body.data.total).toBe(peopleSeed.length);
     expect(body.data.active).toBe(peopleSeed.length);
     expect(body.data.deleted).toBe(0);
+    const roles = [...new Set(peopleSeed.map((person) => person.role))];
+    expect(body.data.by_role).toHaveLength(roles.length);
+    expect(body.data.by_role).toEqual(expect.arrayContaining(roles.map((role) => ({
+      role,
+      count: peopleSeed.filter((person) => person.role === role).length,
+    }))));
     expect(body.data.by_project.web).toBe(
       peopleSeed.filter((person) => person.is_web).length,
     );
@@ -95,9 +101,26 @@ describe("listing, search, and statistics", () => {
     expect(drama.data).toHaveLength(peopleSeed.filter((person) => person.is_drama).length);
   });
 
-  it("rejects unknown projects and malformed queries", async () => {
-    const unknownProject = await api("/v1/people?project=unknown");
-    expect(unknownProject.status).toBe(400);
+  it("filters by new and existing roles without changing project flag precedence", async () => {
+    for (const query of ["role=singer", "project=Singer", "role=warrior", "project=lanna"]) {
+      const role = query.split("=")[1].toLowerCase();
+      const response = await api(`/v1/people?${query}`);
+      expect(response.status).toBe(200);
+      const body = await response.json<ListResponse>();
+      expect(body.data.map((record) => record.person.people_id)).toEqual(
+        peopleSeed.filter((person) => person.role === role).map((person) => person.people_id),
+      );
+    }
+    const empty = await api("/v1/people?project=unused-role");
+    expect(empty.status).toBe(200);
+    expect((await empty.json<ListResponse>()).data).toEqual([]);
+  });
+
+  it("rejects malformed project, role, and other queries", async () => {
+    const badProject = await api("/v1/people?project=bad_project");
+    expect(badProject.status).toBe(400);
+    expect((await badProject.json<ApiPersonResponse>()).error?.code).toBe("INVALID_PROJECT");
+    expect((await api("/v1/people?role=Singer")).status).toBe(400);
     const unknownSort = await api("/v1/people?sort=unknown");
     expect(unknownSort.status).toBe(400);
     const badLimit = await api("/v1/people?limit=500");
