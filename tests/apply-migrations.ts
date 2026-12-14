@@ -1,6 +1,6 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import population from "../json/population.json";
+import peopleSeed from "./fixtures/people.seed.json";
 import { populationNameSnapshotSql, prepareNameKeyBackfill } from "../src/lib/name-key-backfill";
 
 const [createMigration, apiMigration, ...laterMigrations] = env.TEST_MIGRATIONS;
@@ -9,15 +9,15 @@ if (!createMigration || !apiMigration || !laterMigrations.length) {
   throw new Error("Expected the legacy, API, and name-key migrations.");
 }
 
-// Replicate the production sequence: create the table, import the legacy JSON
-// population, then apply the API migration so it backfills and seeds changes.
+// Seed the original schema to verify that upgrades backfill existing rows
+// and add them to the change feed.
 await applyD1Migrations(env.DB, [createMigration]);
 
 const existing = await env.DB.prepare("SELECT COUNT(*) AS total FROM population").first<{
   total: number;
 }>();
 if (Number(existing?.total ?? 0) === 0) {
-  const statements = population.map((person) =>
+  const statements = peopleSeed.map((person) =>
     env.DB.prepare(
       `INSERT INTO population (
         id, people_id, gendercide, age, is_web, is_warrior, is_multiverse, role,
@@ -27,7 +27,7 @@ if (Number(existing?.total ?? 0) === 0) {
       person.id,
       person.people_id,
       person.gendercide,
-      "age" in person ? person.age : null,
+      person.age ?? null,
       person.is_web ? 1 : 0,
       person.is_warrior ? 1 : 0,
       person.is_multiverse ? 1 : 0,

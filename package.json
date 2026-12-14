@@ -10,14 +10,8 @@
     "check": "tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "registry:check": "node head_people.ts --check",
-    "registry:apply": "node head_people.ts --apply",
-    "import:generate": "node import_population.ts",
     "db:migrate:local": "wrangler d1 migrations apply chornplanet --local && node prepare_name_keys.ts apply-local",
-    "db:bootstrap:local": "wrangler d1 execute chornplanet --local --file=migrations/0001_create_population.sql && node import_population.ts && wrangler d1 execute chornplanet --local --file=.wrangler/population-import.sql && pnpm db:migrate:local",
-    "db:import:local": "wrangler d1 execute chornplanet --local --file=.wrangler/population-import.sql",
-    "db:migrate:remote": "wrangler d1 migrations apply chornplanet --remote",
-    "db:import:remote": "wrangler d1 execute chornplanet --remote --file=.wrangler/population-import.sql"
+    "db:migrate:remote": "wrangler d1 migrations apply chornplanet --remote"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.4.2",

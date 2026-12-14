@@ -12,5 +12,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["head_people.ts", "import_population.ts", "prepare_name_keys.ts", "vitest.config.ts"]
+  "include": ["prepare_name_keys.ts", "vitest.config.ts"]
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import population from "../json/population.json";
+import peopleSeed from "./fixtures/people.seed.json";
 import { api, createPerson, jsonBody, personPayload } from "./helpers";
-import type { ApiPerson, ApiPersonResponse } from "./helpers";
+import type { ApiPersonResponse } from "./helpers";
 
 interface ListResponse {
   data: ApiPersonResponse["data"][];
@@ -23,16 +23,7 @@ interface ChangesResponse {
   };
 }
 
-describe("listing, search, statistics, and export", () => {
-  it("exports population.json byte-for-byte", async () => {
-    const response = await api("/v1/people/export");
-    expect(response.status).toBe(200);
-    expect(response.headers.get("Content-Type")).toContain("application/json");
-    expect(response.headers.get("Content-Disposition")).toContain("population.json");
-    const text = await response.text();
-    expect(text).toBe(`${JSON.stringify(population, null, 2)}\n`);
-  });
-
+describe("listing, search, and statistics", () => {
   it("returns statistics for the seeded population", async () => {
     const response = await api("/v1/people/statistics");
     expect(response.status).toBe(200);
@@ -48,45 +39,50 @@ describe("listing, search, statistics, and export", () => {
         latest_change_id: number;
       };
     };
-    expect(body.data.total).toBe(269);
-    expect(body.data.active).toBe(269);
+    expect(body.data.total).toBe(peopleSeed.length);
+    expect(body.data.active).toBe(peopleSeed.length);
     expect(body.data.deleted).toBe(0);
     expect(body.data.by_project.web).toBe(
-      population.filter((person) => person.is_web).length,
+      peopleSeed.filter((person) => person.is_web).length,
     );
     expect(body.data.by_project.warrior).toBe(
-      population.filter((person) => person.is_warrior).length,
+      peopleSeed.filter((person) => person.is_warrior).length,
     );
-    expect(body.data.latest_change_id).toBeGreaterThanOrEqual(269);
+    expect(body.data.latest_change_id).toBe(peopleSeed.length);
     expect(body.data.age.known).toBe(
-      population.filter((person) => "age" in person).length,
+      peopleSeed.filter((person) => person.age !== undefined).length,
     );
   });
 
   it("paginates people with a stable total", async () => {
-    const response = await api("/v1/people?page=2&limit=5");
+    const page = 2;
+    const limit = 4;
+    const offset = (page - 1) * limit;
+    const response = await api(`/v1/people?page=${page}&limit=${limit}`);
     expect(response.status).toBe(200);
     const body = (await response.json()) as ListResponse;
-    expect(body.data).toHaveLength(5);
+    expect(body.data.map((record) => record.person.id)).toEqual(
+      peopleSeed.slice(offset, offset + limit).map((person) => person.id),
+    );
     expect(body.pagination).toEqual({
-      page: 2,
-      limit: 5,
-      total: 269,
-      total_pages: 54,
+      page,
+      limit,
+      total: peopleSeed.length,
+      total_pages: Math.ceil(peopleSeed.length / limit),
     });
-    expect(body.data[0].person.id).toBe(6);
   });
 
   it("filters by project, gender, and flags", async () => {
     const web = (await (await api("/v1/people?project=web&limit=100")).json()) as ListResponse;
     expect(web.data.length).toBeGreaterThan(0);
     expect(web.data.every((record) => record.person.is_web)).toBe(true);
-    expect(web.pagination.total).toBe(population.filter((person) => person.is_web).length);
+    expect(web.pagination.total).toBe(peopleSeed.filter((person) => person.is_web).length);
 
     const warrior = (await (
       await api("/v1/people?project=warrior&limit=100")
     ).json()) as ListResponse;
     expect(warrior.data.every((record) => record.person.is_warrior)).toBe(true);
+    expect(warrior.data).toHaveLength(peopleSeed.filter((person) => person.is_warrior).length);
 
     const males = (await (await api("/v1/people?gender=male&limit=100")).json()) as ListResponse;
     expect(males.data.length).toBeGreaterThan(0);
@@ -96,6 +92,7 @@ describe("listing, search, statistics, and export", () => {
       await api("/v1/people?is_drama=true&limit=100")
     ).json()) as ListResponse;
     expect(drama.data.every((record) => record.person.is_drama)).toBe(true);
+    expect(drama.data).toHaveLength(peopleSeed.filter((person) => person.is_drama).length);
   });
 
   it("rejects unknown projects and malformed queries", async () => {
@@ -108,25 +105,27 @@ describe("listing, search, statistics, and export", () => {
   });
 
   it("searches Thai and English names", async () => {
+    const [person] = peopleSeed;
+    const englishNickname = person.en_info.nickname;
     const english = (await (
-      await api("/v1/people/search?q=Kaew&lang=en")
+      await api(`/v1/people/search?q=${encodeURIComponent(englishNickname)}&lang=en`)
     ).json()) as ListResponse & { query: { q: string; lang: string } };
     expect(english.data.map((record) => record.person.people_id)).toContain(
-      "kaew-pawonrat",
+      person.people_id,
     );
-    expect(english.query).toEqual({ q: "Kaew", lang: "en" });
+    expect(english.query).toEqual({ q: englishNickname, lang: "en" });
 
     const thai = (await (
-      await api(`/v1/people/search?q=${encodeURIComponent("แก้ว")}&lang=th`)
+      await api(`/v1/people/search?q=${encodeURIComponent(person.th_info.nickname)}&lang=th`)
     ).json()) as ListResponse;
     expect(thai.data.map((record) => record.person.people_id)).toContain(
-      "kaew-pawonrat",
+      person.people_id,
     );
 
     const all = (await (
-      await api("/v1/people/search?q=Ploy")
+      await api(`/v1/people/search?q=${encodeURIComponent(person.en_info.firstname)}`)
     ).json()) as ListResponse;
-    expect(all.data.length).toBeGreaterThan(0);
+    expect(all.data.map((record) => record.person.people_id)).toContain(person.people_id);
 
     const wildcard = await api(
       `/v1/people/search?q=${encodeURIComponent("100%")}`,
@@ -150,7 +149,7 @@ describe("listing, search, statistics, and export", () => {
       await api("/v1/people?include_deleted=true&sort=id&order=desc&limit=100")
     ).json()) as ListResponse;
     expect(all.data.map((record) => record.person.people_id)).toContain(peopleId);
-    expect(all.pagination.total).toBe(270);
+    expect(all.pagination.total).toBe(peopleSeed.length + 1);
   });
 
   it("keeps the change feed cursor-stable and complete", async () => {
@@ -160,7 +159,7 @@ describe("listing, search, statistics, and export", () => {
     const types = new Set<string>();
 
     for (let page = 0; page < 10; page += 1) {
-      const response = await api(`/v1/people/changes?cursor=${cursor}&limit=100`);
+      const response = await api(`/v1/people/changes?cursor=${cursor}&limit=4`);
       expect(response.status).toBe(200);
       const body = (await response.json()) as ChangesResponse;
       latest = body.cursor.latest;
@@ -173,8 +172,8 @@ describe("listing, search, statistics, and export", () => {
       cursor = body.cursor.next;
     }
 
-    expect(seen.size).toBe(270);
-    expect(latest).toBeGreaterThanOrEqual(271);
+    expect(seen.size).toBe(peopleSeed.length + 1);
+    expect(latest).toBe(peopleSeed.length + 2);
     expect(types.has("create")).toBe(true);
     expect(types.has("delete")).toBe(true);
 

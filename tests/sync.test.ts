@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import peopleSeed from "./fixtures/people.seed.json";
 import { api, jsonBody, personPayload } from "./helpers";
 import type { ApiPersonResponse } from "./helpers";
 
@@ -30,12 +31,13 @@ async function sync(body: unknown): Promise<{ response: Response; body: SyncResp
 
 describe("sync and change feed", () => {
   it("walks the seeded change feed to completion", async () => {
+    const limit = 4;
     let cursor = 0;
     let pages = 0;
     const ids = new Set<number>();
 
     while (true) {
-      const response = await api(`/v1/people/changes?cursor=${cursor}&limit=100`);
+      const response = await api(`/v1/people/changes?cursor=${cursor}&limit=${limit}`);
       expect(response.status).toBe(200);
       const body = (await response.json()) as ChangesResponse;
       for (const record of body.data) ids.add(record.person.id);
@@ -47,8 +49,8 @@ describe("sync and change feed", () => {
       cursor = body.cursor.next;
     }
 
-    expect(pages).toBe(3);
-    expect(ids.size).toBe(269);
+    expect(pages).toBe(Math.ceil(peopleSeed.length / limit));
+    expect(ids).toEqual(new Set(peopleSeed.map((person) => person.id)));
   });
 
   it("applies a create once and replays it idempotently", async () => {
@@ -75,8 +77,8 @@ describe("sync and change feed", () => {
       version: 1,
       replayed: false,
     });
-    expect(first.body.results[0].change_id).toBeGreaterThan(269);
-    expect(first.body.cursor.latest).toBeGreaterThanOrEqual(270);
+    expect(first.body.results[0].change_id).toBeGreaterThan(peopleSeed.length);
+    expect(first.body.cursor.latest).toBeGreaterThan(peopleSeed.length);
 
     const replay = await sync(payload);
     expect(replay.response.status).toBe(200);
@@ -285,7 +287,7 @@ describe("sync and change feed", () => {
 
   it("applies concurrent retries exactly once", async () => {
     const payload = {
-      cursor: 269,
+      cursor: peopleSeed.length,
       changes: [{
         operation_id: "test-sync-concurrent-create",
         action: "upsert",

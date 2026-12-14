@@ -1,26 +1,18 @@
 import { describe, expect, it } from "vitest";
+import peopleSeed from "./fixtures/people.seed.json";
 import { api, createPerson, jsonBody, personPayload } from "./helpers";
 import type { ApiPersonResponse } from "./helpers";
 
 describe("people CRUD", () => {
   it("returns an existing person with its record version", async () => {
-    const response = await api("/v1/people/kaew-pawonrat");
+    const [person] = peopleSeed;
+    const response = await api(`/v1/people/${person.people_id}`);
     expect(response.status).toBe(200);
     expect(response.headers.get("ETag")).toBe('"1"');
     expect(response.headers.get("X-Record-Version")).toBe("1");
 
     const body = (await response.json()) as ApiPersonResponse;
-    expect(body.data.person).toMatchObject({
-      id: 1,
-      people_id: "kaew-pawonrat",
-      gendercide: "w0001",
-      is_web: true,
-      is_warrior: true,
-      is_multiverse: true,
-      role: "warrior",
-      is_style: true,
-      is_drama: false,
-    });
+    expect(body.data.person).toEqual(person);
     expect(Object.keys(body.data.person)).toEqual([
       "id",
       "people_id",
@@ -48,8 +40,8 @@ describe("people CRUD", () => {
     expect(response.headers.get("Location")).toBe("/v1/people/testcreateone-familycreateone");
     expect(response.headers.get("ETag")).toBe('"1"');
     expect(body.data.person.people_id).toBe("testcreateone-familycreateone");
-    expect(body.data.person.gendercide).toBe("w0136");
-    expect(body.data.person.id).toBeGreaterThan(269);
+    expect(body.data.person.gendercide).toBe("w0007");
+    expect(body.data.person.id).toBeGreaterThan(peopleSeed.at(-1)!.id);
     expect(body.data.person.age).toBe(30);
     expect(body.data.meta.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });

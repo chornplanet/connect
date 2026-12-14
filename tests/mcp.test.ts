@@ -3,6 +3,7 @@ import { createExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { authorizationServer } from "../src/mcp/auth";
+import peopleSeed from "./fixtures/people.seed.json";
 import { api, personPayload } from "./helpers";
 
 const origin = "https://api.test";
@@ -198,7 +199,7 @@ describe("People MCP", () => {
     const access = await tokens.json<{ access_token: string; scope: string }>();
     expect(access.scope).toBe("people:read");
     const stats = await call("get_population_statistics", {}, { Authorization: `Bearer ${access.access_token}` });
-    expect(stats.result.structuredContent.data.total).toBeGreaterThanOrEqual(269);
+    expect(stats.result.structuredContent.data.total).toBeGreaterThanOrEqual(peopleSeed.length);
     expect((await exchange(client_id, code)).status).toBe(400);
     const revocation = await route("/oauth/token", {
       method: "POST",
@@ -303,7 +304,7 @@ describe("People MCP", () => {
     const result = await responseBody(await rpc("tools/call", {
       name: "get_population_statistics", arguments: {},
     }, reader, true));
-    expect(result.result.structuredContent.data.total).toBeGreaterThanOrEqual(269);
+    expect(result.result.structuredContent.data.total).toBeGreaterThanOrEqual(peopleSeed.length);
     const denied = await rpc("tools/call", {
       name: "create_person", arguments: { person: personPayload("DeniedModern") },
     }, reader, true);
@@ -378,7 +379,7 @@ describe("People MCP", () => {
     expect(catalog.result.tools.every((tool: { annotations: { readOnlyHint: boolean } }) =>
       tool.annotations.readOnlyHint)).toBe(true);
     const person = personPayload("Denied", { people_id: "denied-person" });
-    const peopleId = "kaew-pawonrat";
+    const peopleId = peopleSeed[0].people_id;
     const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
     const cases = [
       ["create_person", { person }],
@@ -468,8 +469,9 @@ describe("People MCP", () => {
     expect(search.result.structuredContent.data).toEqual([won.structuredContent.data]);
     const list = await call("list_people", { is_drama: true, sort: "id", order: "desc", limit: 1 }, dot);
     expect(list.result.structuredContent.data).toEqual([won.structuredContent.data]);
-    const available = await call("get_available_people", { project: "drama", limit: 10 }, dot);
-    expect(available.result.structuredContent.data).toHaveLength(10);
+    const limit = 5;
+    const available = await call("get_available_people", { project: "drama", limit }, dot);
+    expect(available.result.structuredContent.data).toHaveLength(limit);
     expect(available.result.structuredContent.data.every(
       (entry: { person: { is_drama: boolean } }) => !entry.person.is_drama,
     )).toBe(true);
