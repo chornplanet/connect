@@ -3,6 +3,15 @@ import { z } from "zod";
 import { errorPayload, isApiError } from "../lib/errors";
 import { escapeLike, MAX_BODY_BYTES } from "../lib/http";
 import {
+  dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPage, dramaContentPatch,
+  dramaContentResult, dramaContentSearch, dramaContentSearchResult, dramaContentStatisticsResult,
+  duplicateDramaContentResult,
+} from "../schemas/drama-content.schema";
+import {
+  changeDramaContent, checkDuplicateDramaContent, createDramaContent,
+  getDramaContent, getDramaContentStatistics, listDramaContents,
+} from "../services/drama-content.service";
+import {
   dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerMcpFilters, dramaTrailerPatch,
   dramaTrailerRecord, dramaTrailerSearch,
 } from "../schemas/drama-trailer.schema";
@@ -75,6 +84,8 @@ const songSearchInput = songSearchSchema.extend(pagination).refine(
 );
 const songVersion = z.strictObject({ song_id: songIdSchema, version });
 const dramaVersion = dramaTrailerIdInput.extend({ version });
+const dramaContentVersion = dramaContentIdentity.extend({ version });
+const dramaContentMcpFilters = { ...pagination, include_deleted: optionalFlag };
 const duplicateInput = z.strictObject({
   people_id: peopleIdSchema.optional(),
   gendercide: gendercideSchema.optional(),
@@ -288,6 +299,35 @@ export function connectMcpServer(
     dramaVersion, async ({ drama_trailer_id, version }) => ({
       data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "restore" }),
     }), true, dramaResult);
+
+  drama("get_drama_content", "Read publication content and its current version by trailer and exact language.",
+    dramaContentIdentity.extend({ include_deleted: optionalFlag }),
+    async ({ include_deleted, ...identity }) => ({ data: await getDramaContent(db, identity, include_deleted) }),
+    false, dramaContentResult);
+  drama("list_drama_contents", "List publication content by trailer, exact language, or deletion visibility.",
+    dramaContentList.extend(dramaContentMcpFilters), (query) => listDramaContents(db, query), false, dramaContentPage);
+  drama("search_drama_contents", "Search Thai or English quotes, stories, pinned comments, and hashtags.",
+    dramaContentSearch.extend(dramaContentMcpFilters), (query) => listDramaContents(db, query), false, dramaContentSearchResult);
+  drama("check_duplicate_drama_content", "Check a trailer and language identity, including soft-deleted records.",
+    dramaContentIdentity, async (identity) => ({ data: await checkDuplicateDramaContent(db, identity) }),
+    false, duplicateDramaContentResult);
+  drama("get_drama_content_statistics", "Count records and measure active trailer coverage by language.",
+    z.strictObject({}), async () => ({ data: await getDramaContentStatistics(db) }), false, dramaContentStatisticsResult);
+  drama("create_drama_content", "Create publication content for an existing active trailer. D1 assigns the numeric ID.",
+    z.strictObject({ drama_content: dramaContentInput }),
+    async ({ drama_content }) => ({ data: await createDramaContent(db, drama_content) }), true, dramaContentResult);
+  drama("update_drama_content", "Update publication content using its current version. Re-read and review on conflict.",
+    dramaContentVersion.extend({ patch: dramaContentPatch }), async ({ version, patch, ...identity }) => ({
+      data: await changeDramaContent(db, identity, version, { operation: "update", patch }),
+    }), true, dramaContentResult);
+  drama("delete_drama_content", "Soft-delete publication content using its current version. Re-read and review on conflict.",
+    dramaContentVersion, async ({ version, ...identity }) => ({
+      data: await changeDramaContent(db, identity, version, { operation: "delete" }),
+    }), true, dramaContentResult);
+  drama("restore_drama_content", "Read with include_deleted=true before restoring. The parent trailer must be active.",
+    dramaContentVersion, async ({ version, ...identity }) => ({
+      data: await changeDramaContent(db, identity, version, { operation: "restore" }),
+    }), true, dramaContentResult);
 
   registerTool("connect", "get_connect_capabilities", "Discover the current Connect tool catalog, contracts, and integration guidance.",
     capabilityInput, async ({ domain }) => ({

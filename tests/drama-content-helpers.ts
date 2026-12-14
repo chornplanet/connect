@@ -1,0 +1,26 @@
+import afterTheRain from "./fixtures/after-the-rain.json";
+import peopleSeed from "./fixtures/people.seed.json";
+import { api, jsonBody } from "./helpers";
+
+export function createContentParent(drama_trailer_id: string) {
+  const { id: _id, ...trailer } = afterTheRain;
+  return api("/v1/drama/trailers", jsonBody({
+    ...trailer,
+    drama_trailer_id,
+    people_id: [peopleSeed.find((person) => person.is_drama)!.people_id],
+    soundtrack: { song_id: null, music_version: null, selection_reason: null, matching_lyrics: [] },
+  }));
+}
+
+export function contentPayload(drama_trailer_id: string, language: "th" | "en" = "th") {
+  return {
+    drama_trailer_id, language,
+    quote: language === "th" ? "“ความหวัง” ❤️" : "“Hope” ❤️",
+    long_story: "  เรื่องเล่า — Straße\r\n\r\nใหม่ 🎵\n",
+    short_story: "Cafe\u0301 ✨\n\n🎬 Title\n🎵 Song — Artist",
+    pinned_comment: "What would you do? 🤍 <b> plain text </b>",
+    tags: ["#เรื่องเล่า", "#Artist", "#เรื่องเล่า"],
+    tags_short: ["#ใหม่", "#Artist", "#Drama", "#Shorts"],
+    tags_mandatory: ["#ChornPlanetDrama", "#Artist"],
+  };
+}

@@ -7,6 +7,7 @@ import peopleSeed from "./fixtures/people.seed.json";
 import { api, personPayload } from "./helpers";
 import { songPayload } from "./song-helpers";
 import afterTheRain from "./fixtures/after-the-rain.json";
+import { contentPayload, createContentParent } from "./drama-content-helpers";
 
 const origin = "https://api.test";
 const resource = `${origin}/mcp`;
@@ -290,7 +291,10 @@ describe("People MCP", () => {
       "get_available_people", "get_connect_capabilities", "get_drama_trailer", "get_drama_trailer_statistics", "get_person", "get_population_statistics",
       "get_song", "get_song_statistics", "list_drama_trailers", "list_people", "list_songs", "restore_drama_trailer",
       "restore_song", "search_drama_trailers", "search_people", "search_songs", "update_drama_trailer", "update_person", "update_song",
-    ]);
+      "get_drama_content", "list_drama_contents", "search_drama_contents", "check_duplicate_drama_content",
+      "get_drama_content_statistics", "create_drama_content", "update_drama_content", "delete_drama_content",
+      "restore_drama_content",
+    ].sort());
     expect(result.tools).toContainEqual(expect.objectContaining({
       name: "update_person",
       annotations: expect.objectContaining({ readOnlyHint: false }),
@@ -304,7 +308,7 @@ describe("People MCP", () => {
     const discovery = await responseBody(await rpc("server/discover", {}, writer, true));
     expect(discovery.result).toBeDefined();
     const list = await responseBody(await rpc("tools/list", {}, writer, true));
-    expect(list.result.tools).toHaveLength(28);
+    expect(list.result.tools).toHaveLength(37);
     const result = await responseBody(await rpc("tools/call", {
       name: "get_population_statistics", arguments: {},
     }, reader, true));
@@ -379,7 +383,7 @@ describe("People MCP", () => {
 
   it("keeps read-only calls separate from writes", async () => {
     const catalog = await responseBody(await rpc("tools/list", {}, dot));
-    expect(catalog.result.tools).toHaveLength(17);
+    expect(catalog.result.tools).toHaveLength(22);
     expect(catalog.result.tools.every((tool: { annotations: { readOnlyHint: boolean } }) =>
       tool.annotations.readOnlyHint)).toBe(true);
     const person = personPayload("Denied", { people_id: "denied-person" });
@@ -387,6 +391,7 @@ describe("People MCP", () => {
     const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
     const { id: _id, ...reference } = afterTheRain;
     const drama_trailer_id = "denied-trailer";
+    const identity = { drama_trailer_id, language: "th" };
     const cases = [
       ["create_person", { person }],
       ["update_person", { people_id: peopleId, version: current.meta.version, patch: { age: 99 } }],
@@ -399,6 +404,10 @@ describe("People MCP", () => {
       ["update_drama_trailer", { drama_trailer_id, version: 1, patch: { is_web: false } }],
       ["delete_drama_trailer", { drama_trailer_id, version: 1 }],
       ["restore_drama_trailer", { drama_trailer_id, version: 1 }],
+      ["create_drama_content", { drama_content: contentPayload(drama_trailer_id) }],
+      ["update_drama_content", { ...identity, version: 1, patch: { quote: "Denied" } }],
+      ["delete_drama_content", { ...identity, version: 1 }],
+      ["restore_drama_content", { ...identity, version: 1 }],
     ] as const;
     for (const [name, args] of cases) {
       const dotResult = await call(name, args, dot);
@@ -422,7 +431,11 @@ describe("People MCP", () => {
       const catalog = result.structuredContent;
       expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(tools.map(({ name }: { name: string }) => name));
       const drama = (await call("get_connect_capabilities", { domain: "drama" }, credential)).result.structuredContent;
-      expect(drama.tools).toHaveLength(credential === dot ? 5 : 9);
+      expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
+      expect(drama).toMatchObject({
+        api_version: "1.1.0", schema_version: "1.3.0",
+        drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
+      });
       for (const tool of drama.tools) {
         const advertised = tools.find(({ name }: { name: string }) => name === tool.name);
         expect(tool.inputSchema).toEqual(advertised.inputSchema);
@@ -493,6 +506,40 @@ describe("People MCP", () => {
       .toMatchObject({ version: 4, deleted_at: null });
     const restStats = await (await api("/api/drama/trailers/statistics")).json();
     expect((await call("get_drama_trailer_statistics", {}, dot)).result.structuredContent).toEqual(restStats);
+  });
+
+  it("shares each Drama Contents operation between MCP and REST", async () => {
+    const drama_trailer_id = "mcp-content-parent";
+    const identity = { drama_trailer_id, language: "th" };
+    const path = `/v1/drama/contents/${drama_trailer_id}/th`;
+    const drama_content = contentPayload(drama_trailer_id);
+    const tool = async (name: string, args: object, auth: HeadersInit = writer) =>
+      (await call(name, args, auth)).result.structuredContent;
+    expect((await rpc("tools/call", { name: "get_drama_content", arguments: identity })).status).toBe(401);
+    expect((await createContentParent(drama_trailer_id)).status).toBe(201);
+    expect(await tool("check_duplicate_drama_content", identity, dot)).toMatchObject({ data: { duplicate: false } });
+    const invalid = await call("create_drama_content", { drama_content: { ...drama_content, id: null } });
+    expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
+    const created = await tool("create_drama_content", { drama_content });
+    expect(created).toMatchObject({ data: { drama_content, meta: { version: 1 } } });
+    expect(await (await api(path)).json()).toEqual(created);
+    expect(await tool("get_drama_content", identity, reader)).toEqual(created);
+    expect(await tool("list_drama_contents", identity, dot)).toMatchObject({ data: [created.data] });
+    expect(await tool("search_drama_contents", { ...identity, q: "#SHORTS" }, reader)).toMatchObject({ data: [created.data] });
+    expect(await tool("get_drama_content_statistics", {}, dot))
+      .toEqual(await (await api("/v1/drama/contents/statistics")).json());
+    expect(await tool("update_drama_content", { ...identity, version: 1, patch: { quote: "แก้ไข 📝" } }))
+      .toMatchObject({ data: { drama_content: { quote: "แก้ไข 📝" }, meta: { version: 2 } } });
+    expect(await tool("delete_drama_content", { ...identity, version: 1 }))
+      .toMatchObject({ error: { code: "VERSION_CONFLICT", details: { current_version: 2 } } });
+    expect(await tool("delete_drama_content", { ...identity, version: 2 }))
+      .toMatchObject({ data: { meta: { version: 3, deleted_at: expect.any(String) } } });
+    expect(await tool("get_drama_content", { ...identity, include_deleted: true }, dot))
+      .toEqual(await (await api(`${path}?include_deleted=true`)).json());
+    expect(await tool("check_duplicate_drama_content", identity, dot)).toMatchObject({ data: { duplicate: true } });
+    const restored = await tool("restore_drama_content", { ...identity, version: 3 });
+    expect(restored).toMatchObject({ data: { meta: { version: 4, deleted_at: null } } });
+    expect(await (await api(path)).json()).toEqual(restored);
   });
 
   it("creates, queries and versions songs using both MCP and REST", async () => {

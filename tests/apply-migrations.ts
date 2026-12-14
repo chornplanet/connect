@@ -7,9 +7,10 @@ import { populationNameSnapshotSql, prepareNameKeyBackfill } from "../src/lib/na
 
 const [createMigration, apiMigration, ...laterMigrations] = env.TEST_MIGRATIONS;
 const roleMigration = laterMigrations.find(({ name }) => name === "0006_drama_trailer_lead_character_role.sql");
+const contentMigration = laterMigrations.find(({ name }) => name === "0007_drama_contents.sql");
 
-if (!createMigration || !apiMigration || !roleMigration) {
-  throw new Error("Expected the legacy, API, and lead role migrations.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration) {
+  throw new Error("Expected the legacy, API, lead role, and Drama Contents migrations.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -68,7 +69,11 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   const row = env.DB.prepare("SELECT * FROM drama_trailers WHERE drama_trailer_id = ?").bind(drama_trailer_id);
   const before = await row.first();
   await applyD1Migrations(env.DB, [roleMigration]);
-  expect(await row.first()).toEqual({ ...before, lead_character_role: JSON.stringify(lead_character_role) });
+  const withRole = { ...before, lead_character_role: JSON.stringify(lead_character_role) };
+  expect(await row.first()).toEqual(withRole);
+  await applyD1Migrations(env.DB, [contentMigration]);
+  expect(await row.first()).toEqual(withRole);
+  expect(await env.DB.prepare("SELECT count(*) AS total FROM drama_contents").first()).toEqual({ total: 0 });
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
     .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });
   await env.DB.batch([

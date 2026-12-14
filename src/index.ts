@@ -9,6 +9,7 @@ import { healthRoutes } from "./routes/health";
 import { peopleRoutes } from "./routes/people";
 import { songRoutes } from "./routes/songs";
 import { dramaTrailerPath, dramaTrailerRoutes, existingDramaTrailerPath } from "./routes/drama-trailers";
+import { dramaContentPath, dramaContentRoutes } from "./routes/drama-contents";
 import { mcpRoutes } from "./mcp";
 
 const app = new Hono<AppContext>();
@@ -30,6 +31,7 @@ app.route("/v1/people", peopleRoutes);
 app.route("/v1/songs", songRoutes);
 app.route(dramaTrailerPath, dramaTrailerRoutes);
 app.route(existingDramaTrailerPath, dramaTrailerRoutes);
+app.route(dramaContentPath, dramaContentRoutes);
 app.route("/", mcpRoutes);
 
 app.notFound((c) =>
