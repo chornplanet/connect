@@ -22,7 +22,6 @@ import {
 import {
   createPerson,
   deletePerson,
-  exportPeopleJson,
   getChanges,
   getPerson,
   getStatistics,
@@ -52,15 +51,6 @@ peopleRoutes.get("/search", async (c) => {
 peopleRoutes.get("/statistics", async (c) => {
   const statistics = await getStatistics(c.env.DB);
   return c.json({ data: statistics });
-});
-
-peopleRoutes.get("/export", async (c) => {
-  const json = await exportPeopleJson(c.env.DB);
-  return c.body(json, 200, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Content-Disposition": 'attachment; filename="population.json"',
-    "Cache-Control": "no-store",
-  });
 });
 
 peopleRoutes.get("/changes", async (c) => {

@@ -117,9 +117,8 @@ components:
     Person:
       type: object
       description: |
-        Canonical population row. Field order is preserved for export
-        compatibility. `age` is omitted when unknown. `gendercide` is immutable
-        after creation.
+        Canonical people record. `age` is omitted when unknown. `gendercide`
+        is immutable after creation.
       additionalProperties: false
       required:
         [id, people_id, gendercide, is_web, is_warrior, is_multiverse, role, is_style, is_drama, th_info, en_info]
@@ -709,28 +708,6 @@ paths:
                             type: integer
                       latest_change_id:
                         type: integer
-        "401":
-          $ref: "#/components/responses/Error"
-  /v1/people/export:
-    get:
-      tags: [People]
-      summary: Export active population JSON
-      description: |
-        Returns the active population in the legacy `population.json` format,
-        ordered by `id`, with two-space indentation and a trailing newline.
-      responses:
-        "200":
-          description: population.json-compatible attachment.
-          headers:
-            Content-Disposition:
-              schema:
-                type: string
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/Person"
         "401":
           $ref: "#/components/responses/Error"
   /v1/people/changes:

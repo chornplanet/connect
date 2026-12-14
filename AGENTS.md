@@ -12,7 +12,7 @@
 - Use Node.js 24 to match CI, the pnpm version declared in `package.json`, and the Wrangler version resolved by `pnpm-lock.yaml`. Install with `pnpm install --frozen-lockfile`.
 - Before merging, run `git diff --check`, `pnpm check`, `pnpm test`, and `pnpm build`. CI runs the pnpm checks on PRs into `main` and pushes to `main`; `pnpm build` performs a Wrangler dry run.
 - Use `pnpm dev` for local HTTP checks. Put the local `API_TOKEN` in the ignored `.dev.vars` file. Keep real tokens out of Git, command arguments, and logs. Review registry fixtures before publishing them to the public repository.
-- D1 is the source of truth. Write through the API to preserve record versions and the change log. Use `pnpm db:bootstrap:local` only on an empty local database.
+- D1 is the only people registry. Write through REST or MCP to preserve record versions and the change log. Do not add a checked-in registry or JSON import path.
 
 ## Production
 

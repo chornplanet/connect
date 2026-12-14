@@ -873,14 +873,6 @@ export async function getStatistics(db: D1Database): Promise<Statistics> {
   };
 }
 
-export async function exportPeopleJson(db: D1Database): Promise<string> {
-  const result = await db
-    .prepare("SELECT * FROM population WHERE deleted_at IS NULL ORDER BY id ASC")
-    .all<PopulationRow>();
-  const people = result.results.map((row) => toPersonObject(rowToPerson(row)));
-  return `${JSON.stringify(people, null, 2)}\n`;
-}
-
 export async function getChanges(
   db: D1Database,
   cursor: number,

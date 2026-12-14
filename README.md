@@ -2,10 +2,9 @@
 
 Cloudflare Worker and D1 store for the Chorn Planet population registry.
 
-The Worker exposes a versioned REST API over the existing `population` data, keeps
-`json/population.json` compatible exports, and records every mutation in an atomic
-change log for cursor-based synchronization. D1 is the write source of truth. The
-legacy JSON registry and import scripts remain available for bootstrap and review.
+D1 is the single source of truth for people records. Applications use the
+versioned REST API, and AI clients use MCP. Both use the same D1 data and
+record mutations in an atomic change log for cursor-based synchronization.
 
 ## Requirements
 
@@ -28,11 +27,13 @@ pnpm test
 ## Local development
 
 ```sh
+pnpm db:migrate:local
 pnpm dev
 ```
 
 The Worker listens on `http://127.0.0.1:8787` by default. D1 state is stored under
-`.wrangler/`, which is also ignored.
+`.wrangler/`, which is also ignored. A fresh local database starts empty;
+create people through REST or MCP.
 
 ```sh
 curl http://127.0.0.1:8787/health
@@ -127,8 +128,7 @@ and MCP readers.
 
 ## Data model
 
-`population.json` field names, order, types, ids, `people_id`, and `gendercide`
-are preserved.
+REST and MCP use the same canonical people record fields.
 
 | Field | Notes |
 | --- | --- |
@@ -195,7 +195,6 @@ Database errors and secrets are never exposed. Every response includes
 | `POST` | `/v1/people` | Create a person. |
 | `GET` | `/v1/people/search` | Thai/English name search. |
 | `GET` | `/v1/people/statistics` | Active and total counts. |
-| `GET` | `/v1/people/export` | Active population as a `population.json` attachment. |
 | `GET` | `/v1/people/changes` | Pull changes after a cursor. |
 | `POST` | `/v1/people/sync` | Apply idempotent changes and pull server changes. |
 | `GET` | `/v1/people/{people_id}` | Single person. |
@@ -271,18 +270,6 @@ curl -X DELETE \
 Deletes are soft deletes. `GET` returns `404` by default; add
 `?include_deleted=true` to read the deleted record and its `deleted_at`.
 
-### Export compatibility
-
-```sh
-curl -H "Authorization: Bearer $API_TOKEN" \
-  http://127.0.0.1:8787/v1/people/export \
-  -o population.json
-```
-
-The export contains active rows ordered by `id`, uses two-space indentation, and
-ends with a newline. It is byte-identical to the existing
-`json/population.json` for the seeded population.
-
 ## Synchronization
 
 `GET /v1/people/changes?cursor=0&limit=100` returns the latest change per person
@@ -346,22 +333,8 @@ name indexes, the change log, and sync operation tracking. It also seeds one
 partial unique indexes, and guards for activation. `pnpm db:migrate:local`
 applies migrations and then audits, backfills, and activates the keys on local D1.
 
-Local sequence for a database that already contains the imported population:
-
-```sh
-pnpm db:migrate:local
-```
-
-For an empty local database only (create the legacy table, import the JSON population, then
-apply the API migration so it seeds the change log):
-
-```sh
-pnpm db:bootstrap:local
-```
-
-The import script is legacy bootstrap tooling; use it before activating name
-keys. After the API is live, write through the API so name keys, record versions,
-and change-log entries stay consistent.
+Write through REST or MCP so name keys, record versions, and change-log entries
+stay consistent.
 
 Remote migrations, population writes, and deployment require explicit approval.
 The cutover sequence for an approved target is:
@@ -372,7 +345,7 @@ The cutover sequence for an approved target is:
    `.wrangler/`). Run `node prepare_name_keys.ts prepare <snapshot.json>
    <cutover.sql>` to report collision groups by locale and record ID and
    generate SQL only if there are no collisions or invalid keys.
-2. Pause population writes, including REST, MCP, sync, and direct imports.
+2. Pause population writes through REST (including sync) and MCP.
    Record the target's D1 recovery point, apply the additive migration, and
    regenerate cutover SQL from a fresh snapshot. Resolve any reported records
    explicitly before proceeding; the tool never merges or deletes them.
@@ -386,9 +359,8 @@ The cutover sequence for an approved target is:
    failed cutover. Rolling back to the old Worker alone after activation is
    insufficient: database guards reject legacy writes with missing or stale keys.
 
-Do not run `pnpm db:migrate:remote`, `pnpm db:import:remote`, or deploy from the
-development checkout without explicit approval. Do not modify production data
-during local verification.
+Do not run `pnpm db:migrate:remote` or deploy from the development checkout
+without explicit approval. Do not modify production data during local verification.
 
 ## Checks
 
@@ -398,22 +370,12 @@ pnpm test    # Vitest in workerd with local D1 and real migrations
 pnpm build   # wrangler deploy --dry-run
 ```
 
-Tests replay the production sequence: create the table, import the 269-row JSON
-fixture, apply the migrations and activate normalized keys, then exercise auth,
-MCP, CRUD, search, statistics, export, change feed, and sync. Storage is isolated
-per test file.
+Tests seed the original schema with synthetic people, apply the remaining
+migrations and activate normalized keys, then exercise auth, MCP, CRUD, search,
+statistics, the change feed, and sync. Storage is isolated per test file.
 
-## Legacy registry tooling
-
-```sh
-pnpm registry:check
-pnpm registry:apply
-pnpm import:generate
-```
-
-These scripts inspect or update `json/population.json` and generate idempotent
-import SQL under `.wrangler/`. They do not call the API and are not part of the
-runtime path.
+`json/multiverse.people.th.json` is a retained archive of Multiverse character
+metadata. The Worker does not read it.
 
 Wrangler uses `tsconfig.bundle.json` to resolve runtime dependencies from this
 project's pnpm installation, even when a parent directory contains a Yarn
