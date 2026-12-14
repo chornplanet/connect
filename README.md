@@ -59,8 +59,38 @@ Worker secret/environment binding and are never returned in responses.
 
 Use Streamable HTTP at `https://connect.chornplanet.com/mcp`. The Worker supports the
 current stateless protocol and `initialize` for older Streamable HTTP clients.
-Each request carries one JSON-RPC message. There are no server-side sessions or
-cached People records.
+Each request carries one JSON-RPC message. Applications use the REST API; AI
+integrations use MCP. Both use shared validation and services backed by D1.
+
+### Discover tools and schemas
+
+Call `tools/list` on the active connection before choosing a tool. It returns
+the live catalog and authoritative `inputSchema` definitions. Drama tools also
+advertise their success `outputSchema`; check `isError` before interpreting
+`structuredContent` as a successful result. Runtime checks enforce
+relationships and cross-field rules described in the schemas.
+
+Call `get_connect_capabilities` with `{}` for the catalog or with
+`{"domain":"drama"}` for the Drama contracts, examples, and error recovery.
+It reports the API and MCP schema versions and whether the current credential
+authorizes each listed tool. The contract is generated from the same Zod
+schemas used by the tools. MCP schema version follows the server version;
+`meta.version` is per record and used for concurrent writes. Applications can
+use [`openapi.yaml`](./openapi.yaml) for the REST contract.
+
+The catalog includes 9 People tools, 9 [Songs tools](#songs), 9
+[Drama Trailer tools](#drama-trailers), and the discovery tool. An OAuth
+catalog advertises 28 tools; calls to write tools require `people:write`.
+The read-only `X-API-Key` catalog advertises 17 tools and hides writes.
+
+If ChatGPT or Codex only shows People tools, compare its catalog with a fresh
+`tools/list` call on the exact `/mcp` URL above. Refresh or reconnect the
+connector and start a new conversation if it retains an older catalog. If
+Drama reads work but writes fail, check the granted scopes rather than
+changing URLs or switching to a REST token. A People-only catalog does not
+by itself identify which connector or cached configuration was used.
+
+### People tools
 
 | Tool | Access | Notes |
 | --- | --- | --- |
@@ -87,7 +117,10 @@ and MCP readers.
   OAuth Provider and `OAUTH_KV`. It supports authorization code with S256 PKCE,
   Client ID Metadata Documents (CIMD), and Dynamic Client Registration (DCR).
   Discovery is at `/.well-known/oauth-authorization-server` and
-  `/.well-known/oauth-protected-resource/mcp`. The default is `people:read`.
+  `/.well-known/oauth-protected-resource/mcp`. Both advertise `people:read`
+  and `people:write`. The default and minimum required scope is `people:read`.
+  Read-only accounts should request only that scope. Writes require an
+  approved account and a grant including both scopes.
   For a write-capable Codex connection, request
   `codex mcp login <name> --scopes people:read,people:write`; the GitHub account
   must also have write permission in the allowlist.
@@ -126,6 +159,20 @@ and MCP readers.
 4. Verify OAuth sign-in and read-only calls in ChatGPT and Codex, update GetDot
    to the new MCP URL, and check REST health and authenticated reads. Exercise
    successful writes only in local D1. The OAuth rollout needs no D1 migration.
+
+### Required AI integration rules
+
+1. Discover the active MCP catalog before running operations.
+2. Retrieve and follow the authoritative input and response contracts.
+3. Use canonical names and data types.
+4. Never invent endpoints, tools, fields, enums, identifiers, or defaults.
+5. An absent tool does not establish that the corresponding REST or database capability is absent.
+6. Verify existing records and related entities before a write.
+7. Check for duplicates before creating a record.
+8. Fetch the current `meta.version` before a versioned update.
+9. Read back persisted data after a successful write.
+10. Report missing information or unsupported capabilities explicitly; do not submit speculative payloads.
+11. Claim completion only after a successful response from Connect and the required persisted-data verification.
 
 ## Data model
 
@@ -520,10 +567,21 @@ publication flags are returned as native objects, arrays, and booleans.
   set them only for actual channel publication. A status change never
   changes the flags or publishes anything.
 
+Creates require `drama_trailer_id`, `title_th`, `title_en`, `year`, `month`,
+`original_news_source`, `people_id`, `category`, `sub_category`, `genre`,
+`inspiration`, `plot`, `storyboard`, `concluding_remarks`, `soundtrack`, and
+`status`. `category` and `sub_category` are nonblank labels, with no enum or
+default. `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
+a song's `duration_seconds` does not describe the trailer. Derive
+`scene_count` from `storyboard.length`. A trailer has no `publication`
+object; use the three channel booleans. The statistics `publication` object
+contains aggregate counts.
+
 ### REST and MCP
 
 REST paths below are relative to `/api/drama/trailers`. MCP uses `/mcp` and
-the existing `people:read` / `people:write` scopes.
+the existing `people:read` / `people:write` scopes. There is no
+`/v1/drama/trailer` route.
 
 | REST | MCP | Behavior |
 | --- | --- | --- |
@@ -560,6 +618,27 @@ nested object or array as a whole. Missing versions return
 or unavailable songs return `400 INVALID_DRAMA_CAST` or `400 INVALID_SONG`.
 Duplicate IDs return `409 DUPLICATE_DRAMA_TRAILER_ID`; restoring an already
 active trailer returns `409 DRAMA_TRAILER_NOT_DELETED`.
+
+**Create through MCP:** Start with `get_connect_capabilities` using
+`{"domain":"drama"}`. Call `get_drama_trailer` with `include_deleted: true`
+and `check_duplicate_drama_trailer` with the proposed canonical ID. A
+missing record and `duplicate: false` allow a create attempt; they do not
+reserve the ID. Check each cast member with `get_person` and any soundtrack
+with `get_song`. Pass the complete approved record as `{ "drama_trailer": … }`
+to `create_drama_trailer`, omitting `id` and `meta`. The
+[`after-the-rain` fixture](./tests/fixtures/after-the-rain.json) shows a
+complete example once `id: null` is removed; that ID is already registered
+in production. Use the fixture only with isolated test D1. After a successful
+create, read back the record and compare the intended values.
+
+**Update through MCP:** Read the record and verify any changed cast or
+soundtrack references. For example, if an isolated test record with ID
+`after-the-rain` has `meta.version: 1`, `update_drama_trailer` can accept
+`{"drama_trailer_id":"after-the-rain","version":1,"patch":{"is_web":true}}`.
+Use the actual version and confirmed channel status in real calls. If a
+conflict occurs, fetch and review the current record before retrying.
+After success, read back the new version and confirm the updated fields.
+The same validation runs on REST and MCP writes; there is no dry-run tool.
 
 ```sh
 curl -H "Authorization: Bearer $API_TOKEN" \

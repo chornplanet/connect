@@ -56,7 +56,8 @@ async function showConsent(request: Request, oauth: OAuthHelpers) {
   return new Response(`<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <title>Authorize Chorn Planet Connect</title>
-<h1>Allow ${escapeHtml(details.clientName)} to access Chorn Planet People?</h1>
+<h1>Allow ${escapeHtml(details.clientName)} to access Chorn Planet Connect?</h1>
+<p>Connect permissions apply to People, Songs, and Drama Trailers.</p>
 <p>${publisher} The sign-in response will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? "<p>Continue only if you started this sign-in from an app on your computer.</p>" : ""}
 <p>Requested permissions: ${escapeHtml(scopes.join(", "))}.</p>

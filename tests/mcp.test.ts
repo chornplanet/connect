@@ -287,7 +287,7 @@ describe("People MCP", () => {
     expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
       "assign_person_to_project", "check_duplicate_drama_trailer", "check_duplicate_person", "check_duplicate_song",
       "create_drama_trailer", "create_person", "create_song", "delete_drama_trailer", "delete_song",
-      "get_available_people", "get_drama_trailer", "get_drama_trailer_statistics", "get_person", "get_population_statistics",
+      "get_available_people", "get_connect_capabilities", "get_drama_trailer", "get_drama_trailer_statistics", "get_person", "get_population_statistics",
       "get_song", "get_song_statistics", "list_drama_trailers", "list_people", "list_songs", "restore_drama_trailer",
       "restore_song", "search_drama_trailers", "search_people", "search_songs", "update_drama_trailer", "update_person", "update_song",
     ]);
@@ -304,7 +304,7 @@ describe("People MCP", () => {
     const discovery = await responseBody(await rpc("server/discover", {}, writer, true));
     expect(discovery.result).toBeDefined();
     const list = await responseBody(await rpc("tools/list", {}, writer, true));
-    expect(list.result.tools).toHaveLength(27);
+    expect(list.result.tools).toHaveLength(28);
     const result = await responseBody(await rpc("tools/call", {
       name: "get_population_statistics", arguments: {},
     }, reader, true));
@@ -324,7 +324,7 @@ describe("People MCP", () => {
     expect(await metadata.json()).toMatchObject({
       resource,
       authorization_servers: [origin],
-      scopes_supported: ["people:read"],
+      scopes_supported: ["people:read", "people:write"],
     });
 
     expect((await rpc("tools/list", {}, { ...dot, Origin: "https://untrusted.test" })).status).toBe(403);
@@ -379,7 +379,7 @@ describe("People MCP", () => {
 
   it("keeps read-only calls separate from writes", async () => {
     const catalog = await responseBody(await rpc("tools/list", {}, dot));
-    expect(catalog.result.tools).toHaveLength(16);
+    expect(catalog.result.tools).toHaveLength(17);
     expect(catalog.result.tools.every((tool: { annotations: { readOnlyHint: boolean } }) =>
       tool.annotations.readOnlyHint)).toBe(true);
     const person = personPayload("Denied", { people_id: "denied-person" });
@@ -415,6 +415,40 @@ describe("People MCP", () => {
     expect((await changesFor(peopleId)).results).toEqual([{ operation: "create", version: 1 }]);
   });
 
+  it("discovers live tool contracts and distinguishes OAuth step-up from read-only key visibility", async () => {
+    for (const credential of [writer, reader, dot]) {
+      const { result: { tools } } = await responseBody(await rpc("tools/list", {}, credential));
+      const { result } = await call("get_connect_capabilities", {}, credential);
+      const catalog = result.structuredContent;
+      expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(tools.map(({ name }: { name: string }) => name));
+      const drama = (await call("get_connect_capabilities", { domain: "drama" }, credential)).result.structuredContent;
+      expect(drama.tools).toHaveLength(credential === dot ? 5 : 9);
+      for (const tool of drama.tools) {
+        const advertised = tools.find(({ name }: { name: string }) => name === tool.name);
+        expect(tool.inputSchema).toEqual(advertised.inputSchema);
+        expect(tool.outputSchema).toBeDefined();
+        expect(tool.outputSchema).toEqual(advertised.outputSchema);
+        expect(tool.authorized).toBe(tool.access === "read" || credential === writer);
+      }
+      expect(drama.drama_contract.create).toMatchObject({
+        additionalProperties: false,
+        required: expect.arrayContaining(["storyboard", "people_id", "original_news_source"]),
+        properties: { is_web: { type: "boolean", default: false } },
+      });
+      expect(drama.drama_contract.create.properties).not.toHaveProperty("publication");
+      expect(drama.drama_contract.create.properties).not.toHaveProperty("tagline_th");
+    }
+    const { result } = await call("get_connect_capabilities", { domain: "drama" }, dot);
+    const examples = result.structuredContent.drama_contract.examples;
+    expect(examples).toHaveLength(2);
+    for (const example of examples) {
+      const response = await call(example.name, example.arguments, dot);
+      // The example read is valid even before the reference record exists in local D1.
+      expect(response.error).toBeUndefined();
+      expect(response.result.structuredContent).toBeDefined();
+    }
+  });
+
   it("shares Drama Trailer data and write checks across REST and MCP", async () => {
     const { id: _id, ...reference } = afterTheRain;
     const drama_trailer_id = "mcp-drama";
@@ -426,16 +460,24 @@ describe("People MCP", () => {
       soundtrack: { song_id: null, music_version: null, selection_reason: null, matching_lyrics: [] },
     };
     const args = { drama_trailer_id };
+    expect((await call("get_drama_trailer", { ...args, include_deleted: true }, dot)).result.structuredContent.error.code)
+      .toBe("NOT_FOUND");
+    expect((await call("get_person", { people_id: drama_trailer.people_id[0] }, dot)).result.structuredContent.data)
+      .toMatchObject({ person: { is_drama: true }, meta: { deleted_at: null } });
     expect((await call("check_duplicate_drama_trailer", args, dot)).result.structuredContent.data.duplicate).toBe(false);
     const created = (await call("create_drama_trailer", { drama_trailer })).result.structuredContent;
     expect(created.data).toMatchObject({ drama_trailer, meta: { version: 1 } });
     const path = `/api/drama/trailers/${drama_trailer_id}`;
     expect(await (await api(path)).json()).toEqual(created);
     expect((await call("get_drama_trailer", args, dot)).result.structuredContent).toEqual(created);
+    expect((await call("check_duplicate_drama_trailer", args, dot)).result.structuredContent.data)
+      .toMatchObject({ duplicate: true, conflict: { code: "DUPLICATE_DRAMA_TRAILER_ID" } });
     expect((await call("list_drama_trailers", { is_web: true }, dot)).result.structuredContent.data).toContainEqual(created.data);
     expect((await call("search_drama_trailers", { q: "หลังฝน", is_tiktok: true }, dot)).result.structuredContent.data)
       .toContainEqual(created.data);
-    expect((await call("update_drama_trailer", { ...args, version: 1, patch: { is_web: false } })).result.structuredContent.data)
+    expect((await call("update_drama_trailer", { ...args, version: created.data.meta.version, patch: { is_web: false } })).result.structuredContent.data)
+      .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true }, meta: { version: 2 } });
+    expect((await call("get_drama_trailer", args, dot)).result.structuredContent.data)
       .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true }, meta: { version: 2 } });
     expect((await call("delete_drama_trailer", { ...args, version: 1 })).result.structuredContent.error)
       .toMatchObject({ code: "VERSION_CONFLICT", details: { current_version: 2 } });

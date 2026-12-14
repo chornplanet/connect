@@ -3,7 +3,8 @@ import { z } from "zod";
 import { errorPayload, isApiError } from "../lib/errors";
 import { escapeLike, MAX_BODY_BYTES } from "../lib/http";
 import {
-  dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerMcpFilters, dramaTrailerPatch, dramaTrailerSearch,
+  dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerMcpFilters, dramaTrailerPatch,
+  dramaTrailerRecord, dramaTrailerSearch,
 } from "../schemas/drama-trailer.schema";
 import {
   englishInfoSchema,
@@ -38,6 +39,7 @@ import {
   getDramaTrailer, getDramaTrailerStatistics, listDramaTrailers,
 } from "../services/drama-trailer.service";
 import { READ_SCOPE, WRITE_SCOPE } from "./auth";
+import { capabilityGuide, capabilityInput, connectInstructions, connectServerInfo, type CapabilityDomain } from "./capabilities";
 
 const projectSchema = z.enum(Object.keys(PROJECT_FLAGS) as (keyof typeof PROJECT_FLAGS)[]);
 const version = z.number().int().min(1).describe("The record's current meta.version.");
@@ -80,6 +82,34 @@ const duplicateInput = z.strictObject({
   en_info: englishInfoSchema.pick({ nickname: true, firstname: true }),
 });
 
+const dramaResult = z.strictObject({ data: dramaTrailerRecord });
+const count = z.number().int().nonnegative();
+const dramaPage = z.strictObject({
+  data: z.array(dramaTrailerRecord),
+  pagination: z.strictObject({ page: z.number().int().positive(), limit: z.number().int().positive(), total: count, total_pages: count }),
+});
+const dramaDuplicateResult = z.strictObject({
+  data: dramaTrailerIdInput.extend({
+    duplicate: z.boolean(),
+    conflict: z.strictObject({ code: z.literal("DUPLICATE_DRAMA_TRAILER_ID"), message: z.string() }).optional(),
+  }),
+});
+const dramaStatisticsResult = z.strictObject({
+  data: z.strictObject({
+    total: count,
+    active: count,
+    deleted: count,
+    by_year: z.array(z.strictObject({ year: z.number().int(), count })),
+    by_month: z.array(z.strictObject({ month: z.number().int(), count })),
+    by_category: z.array(z.strictObject({ category: z.string(), count })),
+    by_sub_category: z.array(z.strictObject({ sub_category: z.string(), count })),
+    by_status: z.array(z.strictObject({ status: dramaTrailerRecord.shape.drama_trailer.shape.status, count })),
+    publication: z.strictObject({
+      youtube: count, tiktok: count, web: count, any_channel: count, all_channels: count, no_channel: count,
+    }),
+  }),
+});
+
 function toolResult(data: object, isError = false): CallToolResult {
   const text = JSON.stringify(data);
   return { structuredContent: { ...data }, content: [{ type: "text", text }], isError };
@@ -91,24 +121,39 @@ export function connectMcpServer(
   era: "legacy" | "modern",
   requestId: string,
 ) {
-  const server = new McpServer({ name: "chorn-planet-connect", version: "1.0.0" }, {
-    instructions: "Read People, Songs, and Drama Trailers from D1. Before a versioned write, fetch the record and use its meta.version. On VERSION_CONFLICT, fetch it again and review the change before retrying.",
-  });
+  const server = new McpServer(connectServerInfo, { instructions: connectInstructions });
+  const catalog: Array<{
+    name: string;
+    description: string;
+    domain: CapabilityDomain;
+    access: "read" | "write";
+    authorized: boolean;
+    inputSchema: z.ZodType;
+    outputSchema?: z.ZodType;
+  }> = [];
 
-  function register<Input>(
+  function registerTool<Input>(
+    domain: CapabilityDomain,
     name: string,
     description: string,
     inputSchema: z.ZodType<Input>,
     execute: (input: Input) => Promise<object>,
     write = false,
+    outputSchema?: z.ZodType,
   ) {
     if (write && credentials.kind === "dot") return;
+    catalog.push({
+      name, description, domain, access: write ? "write" : "read",
+      authorized: !write || (credentials.kind === "oauth" && credentials.auth.scopes.includes(WRITE_SCOPE)),
+      inputSchema, outputSchema,
+    });
     const scopes = write ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE];
     const securitySchemes = credentials.kind === "oauth" ? [{ type: "oauth2", scopes }] : undefined;
 
     server.registerTool(name, {
       description,
       inputSchema,
+      outputSchema,
       annotations: { readOnlyHint: !write, openWorldHint: false },
       _meta: securitySchemes ? { securitySchemes } : undefined,
       scopeChallenge: write && era === "modern" ? requireScopes(READ_SCOPE, WRITE_SCOPE) : undefined,
@@ -143,6 +188,14 @@ export function connectMcpServer(
       }
     });
   }
+
+  const forDomain = (domain: CapabilityDomain) => <Input>(
+    name: string, description: string, input: z.ZodType<Input>, execute: (input: Input) => Promise<object>,
+    write = false, output?: z.ZodType,
+  ) => registerTool(domain, name, description, input, execute, write, output);
+  const register = forDomain("people");
+  const song = forDomain("songs");
+  const drama = forDomain("drama");
 
   register("search_people", "Search Thai or English names. Results are paginated.", searchInput, async (query) => ({
     ...await searchPeople(db, query),
@@ -183,55 +236,69 @@ export function connectMcpServer(
     data: (await updatePerson(db, input.people_id, { [PROJECT_FLAGS[input.project]]: true }, input.version)).record,
   }), true);
 
-  register("get_song", "Get a song and its current record version.", z.strictObject({
+  song("get_song", "Get a song and its current record version.", z.strictObject({
     song_id: songIdSchema,
     include_deleted: optionalFlag,
   }), async ({ song_id, include_deleted }) => ({ data: await getSong(db, song_id, include_deleted) }));
-  register("search_songs", "Search song names, song IDs, and artist IDs or names.", songSearchInput,
+  song("search_songs", "Search song names, song IDs, and artist IDs or names.", songSearchInput,
     (query) => searchSongs(db, query));
-  register("list_songs", "List songs with artist, category, duration, and status filters.", songListInput,
+  song("list_songs", "List songs with artist, category, duration, and status filters.", songListInput,
     (query) => listSongs(db, query));
-  register("check_duplicate_song", "Check song ID and active artist/name conflicts without reserving them.",
+  song("check_duplicate_song", "Check song ID and active artist/name conflicts without reserving them.",
     duplicateSongSchema, (input) => checkDuplicateSong(db, input));
-  register("get_song_statistics", "Count songs, active artists, version entries, categories, and duration.",
+  song("get_song_statistics", "Count songs, active artists, version entries, categories, and duration.",
     z.strictObject({}), async () => ({ data: await getSongStatistics(db) }));
-  register("create_song", "Create a song for an active artist. D1 assigns its numeric ID.",
+  song("create_song", "Create a song for an active artist. D1 assigns its numeric ID.",
     z.strictObject({ song: songInputSchema }), async ({ song }) => ({ data: await createSong(db, song) }), true);
-  register("update_song", "Update a song using its current version.", songVersion.extend({ patch: patchSongSchema }),
+  song("update_song", "Update a song using its current version.", songVersion.extend({ patch: patchSongSchema }),
     async ({ song_id, version, patch }) => ({
       data: await changeSong(db, song_id, version, { operation: "update", patch }),
     }), true);
-  register("delete_song", "Soft-delete a song using its current version.", songVersion,
+  song("delete_song", "Soft-delete a song using its current version.", songVersion,
     async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "delete" }) }), true);
-  register("restore_song", "Restore a deleted song using its current version.", songVersion,
+  song("restore_song", "Restore a deleted song using its current version.", songVersion,
     async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "restore" }) }), true);
 
-  register("get_drama_trailer", "Get a Drama Trailer, its ordered cast, and the version needed for changes.",
+  drama("get_drama_trailer", "Get a Drama Trailer, its ordered cast, and the version needed for changes.",
     dramaTrailerIdInput.extend({ include_deleted: optionalFlag }),
-    async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }));
-  register("list_drama_trailers", "List Drama Trailers by period, category, cast, status, or publication channels.",
-    dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query));
-  register("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, cast, or publication.",
-    dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query));
-  register("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
-    dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }));
-  register("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
-    z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }));
-  register("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast and an optional catalog song.",
+    async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }),
+    false, dramaResult);
+  drama("list_drama_trailers", "List Drama Trailers by period, category, cast, status, or publication channels.",
+    dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query), false, dramaPage);
+  drama("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, cast, or publication.",
+    dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query),
+    false, dramaPage.extend({ query: z.strictObject({ q: z.string() }) }));
+  drama("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
+    dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }),
+    false, dramaDuplicateResult);
+  drama("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
+    z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
+  drama("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast and an optional catalog song.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),
-    async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true);
-  register("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
+    async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
+  drama("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
       data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "update", patch }),
-    }), true);
-  register("delete_drama_trailer", "Fetch the trailer first, then soft-delete using its current version. Re-read and review on conflict.",
+    }), true, dramaResult);
+  drama("delete_drama_trailer", "Fetch the trailer first, then soft-delete using its current version. Re-read and review on conflict.",
     dramaVersion, async ({ drama_trailer_id, version }) => ({
       data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "delete" }),
-    }), true);
-  register("restore_drama_trailer", "Fetch the deleted trailer with include_deleted=true before restoring. Re-read and review on conflict.",
+    }), true, dramaResult);
+  drama("restore_drama_trailer", "Fetch the deleted trailer with include_deleted=true before restoring. Re-read and review on conflict.",
     dramaVersion, async ({ drama_trailer_id, version }) => ({
       data: await changeDramaTrailer(db, drama_trailer_id, version, { operation: "restore" }),
-    }), true);
+    }), true, dramaResult);
+
+  registerTool("connect", "get_connect_capabilities", "Discover the current Connect tool catalog, contracts, and integration guidance.",
+    capabilityInput, async ({ domain }) => ({
+      ...capabilityGuide(domain),
+      tools: catalog.filter((tool) => !domain || tool.domain === domain)
+        .map(({ inputSchema, outputSchema, ...tool }) => ({
+          ...tool,
+          inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
+          ...(outputSchema && { outputSchema: z.toJSONSchema(outputSchema) }),
+        })),
+    }));
 
   return server;
 }
