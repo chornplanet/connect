@@ -42,9 +42,11 @@ async function register() {
     if (!data.duplicate) created = (await request(collection, [201, 409], trailer)).status === 201;
     result = await request(item, [200]);
   }
-  const { id: assignedId, ...stored } = result.data.drama_trailer;
+  const { id: assignedId, data_path, ...stored } = result.data.drama_trailer;
+  const prefix = `/drama/life-story-${trailer.year + 543}/${trailer.drama_trailer_id}`;
   if (!Number.isSafeInteger(assignedId) || assignedId < 1 ||
-    result.data.meta.deleted_at !== null || !isDeepStrictEqual(stored, trailer)) {
+    result.data.meta.deleted_at !== null || !isDeepStrictEqual(stored, trailer) ||
+    !isDeepStrictEqual(data_path, { th: `${prefix}/th.json`, en: `${prefix}/en.json` })) {
     throw new RegistrationError("Existing trailer is deleted or differs from the supplied payload; review it before retrying.");
   }
   console.log(`${created ? "Created" : "Verified existing"} ${trailer.drama_trailer_id}: ID ${assignedId}, version ${result.data.meta.version}.`);

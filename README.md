@@ -711,17 +711,21 @@ automatic translation or language fallback.
 Set `R2_DATA_BUCKET` in the ignored `.env` or deployment environment to the
 existing private data bucket in the Connect account. `pnpm run deploy` validates
 the name and builds Wrangler's `DRAMA_CONTENT_BUCKET` binding from it.
-`pnpm dev` uses local emulation; tests use an isolated bucket. `R2_DATA_URL`
-and `R2_API_KEY` belong to the existing read gateway and are not used by
-Connect. Keep the Drama Contents prefix excluded from that gateway and keep
+`pnpm dev` uses local emulation; tests use an isolated bucket.
+Keep the Drama Contents prefix excluded from the existing read gateway and keep
 direct bucket access private. Clients need only the existing REST or MCP credentials.
 
 Keys have the form `drama/life-story-{year + 543}/{drama_trailer_id}/{language}.json`
 using the trailer's registered Gregorian year. For example,
-`drama/life-story-2569/the-day-no-one-sees-us/th.json`. Trailer year changes
-are rejected while either language object exists, including a soft-deleted
-object. A per-trailer Durable Object serializes these operations with content
-writes; it stores no publication data.
+`drama/life-story-2569/the-day-no-one-sees-us/th.json`. Migration `0009`
+adds `drama_trailers.data_path`, a generated JSON field returned as `{ th, en }`
+in REST and MCP trailer records. The paths include a leading `/` and are calculated
+for existing and new trailers. Omit `data_path` in create and update requests.
+A path is a destination; check Drama Contents to verify that a document exists.
+Trailer year changes are rejected while either language object exists, including
+a soft-deleted object. A per-trailer Durable Object serializes these operations
+with content writes; it stores no publication data. When releasing `2.1.0` on a
+database that has completed the R2 cutover, apply `0009` before deploying the Worker.
 
 ### JSON and hashtags
 
@@ -765,7 +769,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI, MCP server, and capability schema are `2.0.1`.
+REST/OpenAPI, MCP server, and capability schema are `2.1.0`.
 
 | REST | MCP |
 | --- | --- |

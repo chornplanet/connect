@@ -5,9 +5,12 @@ import {
   type DramaContent, type DramaContentIdentity, type DramaContentPatch, type DramaContentQuery,
 } from "../schemas/drama-content.schema";
 import type { AppEnv } from "../types/env";
+import type { DramaTrailerDataPath } from "./drama-trailer.service";
 
 type Store = Pick<AppEnv, "DB" | "DRAMA_CONTENT_BUCKET">;
-type Parent = { drama_trailer_id: string; year: number; deleted_at: string | null; song_id: string | null };
+type ParentPaths = { drama_trailer_id: string; data_path: DramaTrailerDataPath };
+type Parent = ParentPaths & { deleted_at: string | null; song_id: string | null };
+type ParentRow = Omit<Parent, "data_path"> & { data_path: string };
 export type ContentChange =
   | { operation: "replace"; content: DramaContent }
   | { operation: "update"; patch: DramaContentPatch }
@@ -17,7 +20,11 @@ const prefix = "drama/life-story-";
 const contentType = "application/json; charset=utf-8";
 const languages = dramaContentLanguage.options;
 const duplicateMessage = "Content already exists for this trailer and language. Read it with include_deleted before retrying.";
-const parentColumns = "drama_trailer_id, year, deleted_at, json_extract(soundtrack, '$.song_id') AS song_id";
+const parentColumns = "drama_trailer_id, data_path, deleted_at, json_extract(soundtrack, '$.song_id') AS song_id";
+
+function fromParentRow(row: ParentRow): Parent {
+  return { ...row, data_path: JSON.parse(row.data_path) as DramaTrailerDataPath };
+}
 
 function bucket(env: Store): R2Bucket {
   if (!env.DRAMA_CONTENT_BUCKET) {
@@ -40,17 +47,19 @@ function integrityError() {
 
 async function getParent(env: Store, id: string) {
   const parent = await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers WHERE drama_trailer_id = ?`)
-    .bind(id).first<Parent>();
+    .bind(id).first<ParentRow>();
   if (!parent) throw invalidParent();
-  return parent;
+  return fromParentRow(parent);
 }
 
-function objectKey(parent: Parent, identity: DramaContentIdentity) {
+function objectKey(parent: ParentPaths, identity: DramaContentIdentity) {
   const { drama_trailer_id, language } = dramaContentIdentity.parse(identity);
-  if (drama_trailer_id !== parent.drama_trailer_id || !Number.isInteger(parent.year) || parent.year < 1 || parent.year > 9999) {
+  const path = parent.data_path[language];
+  if (drama_trailer_id !== parent.drama_trailer_id || !path.startsWith(`/${prefix}`) ||
+      !path.endsWith(`/${drama_trailer_id}/${language}.json`)) {
     throw integrityError();
   }
-  return `${prefix}${parent.year + 543}/${drama_trailer_id}/${language}.json`;
+  return path.slice(1);
 }
 
 function writeTag(object: R2Object) {
@@ -133,11 +142,9 @@ export async function checkDuplicateDramaContent(env: Store, identity: DramaCont
   }) };
 }
 
-export async function hasDramaContent(env: Store, parent: Pick<Parent, "drama_trailer_id" | "year">) {
-  const { drama_trailer_id, year } = parent;
-  const objects = await Promise.all(languages.map((language) => bucket(env).head(objectKey(
-    { drama_trailer_id, year, deleted_at: null, song_id: null }, { drama_trailer_id, language },
-  ))));
+export async function hasDramaContent(env: Store, parent: ParentPaths) {
+  const { drama_trailer_id } = parent;
+  const objects = await Promise.all(languages.map((language) => bucket(env).head(objectKey(parent, { drama_trailer_id, language }))));
   return objects.some(Boolean);
 }
 
@@ -243,7 +250,7 @@ type Listed = { parent: Parent; identity: DramaContentIdentity; object: R2Object
 async function inventory(env: Store, id?: string) {
   const storage = bucket(env);
   const parents = id ? [await getParent(env, id)] :
-    (await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers LIMIT 10001`).all<Parent>()).results;
+    (await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers LIMIT 10001`).all<ParentRow>()).results.map(fromParentRow);
   if (parents.length > 10000) throw inventoryLimit();
   const byKey = new Map(parents.flatMap((parent) => languages.map((language) => {
     const identity = { drama_trailer_id: parent.drama_trailer_id, language };
@@ -251,7 +258,8 @@ async function inventory(env: Store, id?: string) {
   })));
   const documents: Listed[] = [];
   let cursor: string | undefined;
-  const scope = id ? `${prefix}${parents[0].year + 543}/${id}/` : prefix;
+  const thaiKey = id ? objectKey(parents[0], { drama_trailer_id: id, language: "th" }) : null;
+  const scope = thaiKey ? thaiKey.slice(0, thaiKey.lastIndexOf("/") + 1) : prefix;
   for (let page = 0; page < 30; page += 1) {
     const result: R2Objects = await storage.list({ prefix: scope, cursor, include: ["customMetadata"] });
     for (const object of result.objects) {
