@@ -4,7 +4,7 @@ import { MAX_BODY_BYTES } from "../lib/http";
 import type { AppContext } from "../types/env";
 import {
   authenticateMcp, authorizationServer, AUTHORIZE_PATH, CALLBACK_PATH, METADATA_PATH,
-  READ_SCOPE, REGISTER_PATH, RESOURCE_METADATA_PATH, resourceUrl, SERVER_METADATA_PATH, TOKEN_PATH,
+  READ_SCOPE, REGISTER_PATH, RESOURCE_METADATA_PATH, resourceUrl, SERVER_METADATA_PATH, TOKEN_PATH, WRITE_SCOPE,
 } from "./auth";
 import { githubAuthorization } from "./github";
 import { connectMcpServer } from "./tools";
@@ -40,7 +40,7 @@ mcpRoutes.on(["GET", "HEAD"], [METADATA_PATH, RESOURCE_METADATA_PATH], (c) => {
   return c.json({
     resource: resource.href,
     authorization_servers: [resource.origin],
-    scopes_supported: [READ_SCOPE],
+    scopes_supported: [READ_SCOPE, WRITE_SCOPE],
     bearer_methods_supported: ["header"],
   });
 });

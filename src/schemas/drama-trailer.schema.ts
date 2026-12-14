@@ -5,7 +5,8 @@ import { songIdSchema } from "./song.schema";
 
 export const dramaTrailerIdSchema = z.string().trim().min(3).max(120)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Expected a lowercase kebab-case ID")
-  .refine((id) => !["search", "statistics", "check-duplicate"].includes(id), "ID is reserved");
+  .refine((id) => !["search", "statistics", "check-duplicate"].includes(id), "ID is reserved")
+  .describe("Immutable; search, statistics, and check-duplicate are reserved.");
 
 const status = z.enum(["draft", "planned", "in-production", "produced", "published", "archived"]);
 const year = z.number().int().min(1).max(9999);
@@ -17,11 +18,11 @@ const imageNumber = z.number().int().positive();
 const news = z.strictObject({
   publisher: label,
   news_summary: prose,
-  link: z.url({ protocol: /^https?$/ }),
+  link: z.url({ protocol: /^https?$/ }).describe("An HTTP or HTTPS source URL."),
   published_date: z.iso.date(),
   event_date: z.iso.date().nullable(),
   country_code: z.string().regex(/^[A-Z]{2}$/),
-});
+}).describe("Publication and event dates are separate calendar dates; use null for an unknown event date.");
 const scene = z.strictObject({
   image_number: imageNumber,
   scenes_events: prose,
@@ -38,7 +39,7 @@ const soundtrack = z.strictObject({
   })),
 }).refine(({ song_id, matching_lyrics }) => song_id !== null || matching_lyrics.length === 0, {
   path: ["matching_lyrics"], message: "Select a song before adding matching lyrics",
-});
+}).describe("Use an active catalog song_id when set. With no song, matching_lyrics must be empty. Each image number must reference an existing storyboard scene.");
 
 const fields = z.strictObject({
   title_th: title,
@@ -47,7 +48,8 @@ const fields = z.strictObject({
   month,
   original_news_source: news,
   people_id: z.array(peopleIdSchema).min(1)
-    .refine((ids) => new Set(ids).size === ids.length, "Cast entries must be unique"),
+    .refine((ids) => new Set(ids).size === ids.length, "Cast entries must be unique")
+    .describe("Ordered, unique People IDs. Each person must be active and have is_drama=true."),
   category: label,
   sub_category: label,
   genre: z.array(label),
@@ -55,10 +57,11 @@ const fields = z.strictObject({
   plot: prose,
   storyboard: z.array(scene).min(1)
     .refine((scenes) => scenes.every((item, index) => item.image_number === index + 1),
-      "Scene image numbers must be sequential from 1 in storyboard order"),
+      "Scene image numbers must be sequential from 1 in storyboard order")
+    .describe("Number scenes sequentially from 1 in array order. Eight to ten scenes are recommended."),
   concluding_remarks: prose,
   soundtrack,
-  status,
+  status: status.describe("Production status is independent of the three publication flags."),
 });
 const flags = {
   is_youtube: z.boolean().default(false),
@@ -75,7 +78,24 @@ export const dramaTrailerPatch = fields.partial().extend({
   is_youtube: z.boolean().optional(),
   is_tiktok: z.boolean().optional(),
   is_web: z.boolean().optional(),
-}).refine((value) => Object.keys(value).length > 0, "At least one field is required");
+}).refine((value) => Object.keys(value).length > 0, "At least one field is required")
+  .describe("Supply at least one field. Supplied nested objects and arrays replace their stored values.");
+
+export const dramaTrailerRecord = z.strictObject({
+  drama_trailer: fields.extend({
+    ...dramaTrailerIdInput.shape,
+    id: z.number().int().positive().describe("Numeric ID assigned by D1."),
+    is_youtube: z.boolean(),
+    is_tiktok: z.boolean(),
+    is_web: z.boolean(),
+  }),
+  meta: z.strictObject({
+    version: z.number().int().positive(),
+    created_at: z.iso.datetime(),
+    updated_at: z.iso.datetime(),
+    deleted_at: z.iso.datetime().nullable(),
+  }),
+});
 
 const filters = {
   page: pageSchema,
