@@ -765,7 +765,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI, MCP server, and capability schema are `2.0.0`.
+REST/OpenAPI, MCP server, and capability schema are `2.0.1`.
 
 | REST | MCP |
 | --- | --- |
@@ -808,7 +808,9 @@ return `{ data: { drama_content, meta, publication_tags } }`. `meta` contains
 the actual R2 `object_key`, `etag`, `size_bytes`, and `uploaded_at`, plus
 `write_etag`, `deleted_at`, and `parent_deleted_at`. The Connect `ETag` header
 and `meta.write_etag` combine the R2 ETag and upload revision so the
-precondition changes even when document bytes stay the same.
+precondition changes even when document bytes stay the same. Responses with
+this header set `Cache-Control: no-store, no-transform` to preserve the
+strong validator through the edge.
 
 Send that exact quoted value as REST `If-Match` or MCP `etag` for updates,
 deletes, and restores. Numeric `?version=`, `X-Record-Version`, and D1-assigned

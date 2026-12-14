@@ -21,6 +21,12 @@ export const dramaContentAliasRoutes = new Hono<AppContext>();
 const item = "/:drama_trailer_id/:language";
 const createQuery = z.strictObject({ validate_only: booleanQuerySchema });
 
+function setWriteTag(c: Context<AppContext>, tag: string) {
+  c.header("ETag", tag);
+  // Edge compression can weaken the ETag, making it unusable with If-Match.
+  c.header("Cache-Control", "no-store, no-transform");
+}
+
 function expectedTag(c: Context<AppContext>) {
   const header = c.req.header("If-Match");
   if (!header) throw new ApiError(428, "PRECONDITION_REQUIRED", "Send the current write ETag in If-Match.");
@@ -39,7 +45,7 @@ async function create(c: Context<AppContext>, routeLanguage?: string) {
   }
   const { drama_trailer_id, language } = content;
   const data = await unwrapDramaWrite(dramaWriter(c.env, drama_trailer_id).createContent(content));
-  c.header("ETag", data.meta.write_etag);
+  setWriteTag(c, data.meta.write_etag);
   c.header("Location", `${dramaContentPath}/${drama_trailer_id}/${language}`);
   return c.json({ data }, 201);
 }
@@ -51,7 +57,7 @@ async function change(c: Context<AppContext>, operation: ContentChange["operatio
     : operation === "replace" ? { operation, content: await parseJsonBody(c, dramaContentInput) }
     : { operation };
   const data = await unwrapDramaWrite(dramaWriter(c.env, identity.drama_trailer_id).changeContent(identity, tag, change));
-  c.header("ETag", data.meta.write_etag);
+  setWriteTag(c, data.meta.write_etag);
   return c.json({ data });
 }
 
@@ -72,7 +78,7 @@ dramaContentRoutes.get(item, async (c) => {
   const identity = parseParams(c, dramaContentIdentity);
   const { include_deleted } = parseQuery(c, getPersonQuerySchema);
   const data = await getDramaContent(c.env, identity, include_deleted);
-  c.header("ETag", data.meta.write_etag);
+  setWriteTag(c, data.meta.write_etag);
   return c.json({ data });
 });
 dramaContentRoutes.get("/:drama_trailer_id", async (c) => {

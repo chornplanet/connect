@@ -433,7 +433,7 @@ describe("People MCP", () => {
       const drama = (await call("get_connect_capabilities", { domain: "drama" }, credential)).result.structuredContent;
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.0.0", schema_version: "2.0.0",
+        api_version: "2.0.1", schema_version: "2.0.1",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
