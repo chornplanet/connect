@@ -1,14 +1,15 @@
-# Chorn Planet People API
+# Chorn Planet Connect
 
-Cloudflare Worker and D1 store for the Chorn Planet population registry.
+Cloudflare Worker and D1 store for Chorn Planet People and Music.
 
-D1 is the single source of truth for people records. Applications use the
-versioned REST API, and AI clients use MCP. Both use the same D1 data and
-record mutations in an atomic change log for cursor-based synchronization.
+D1 is the single source of truth for People and Songs. Applications use the
+versioned REST API and AI clients use the same data through `/mcp`. People
+mutations feed cursor-based synchronization; Songs keep their own atomic audit
+history.
 
 ## Requirements
 
-- Node.js 22+
+- Node.js 24
 - pnpm 10.34.6 (declared in `package.json`)
 - Wrangler 4.173.1 (installed by `pnpm install`)
 
@@ -333,7 +334,138 @@ Replaying an `operation_id` returns the original result with `replayed: true`
 and does not apply the change again. A mutation and its change-log row commit in
 the same D1 batch. Deleted people cannot be restored through sync.
 
-## Migrations
+## Songs
+
+Migration `0004_songs.sql` adds `songs` and `song_change_log`. `songs` has an
+auto-incrementing numeric `id`, an immutable unique `song_id`, and a required
+`people_id` foreign key to `population.people_id`. Physical deletion of the
+referenced artist is restricted. Soft-deleting a person leaves their existing
+songs intact; creating, editing, or restoring a song requires an active artist.
+When editing, clients may reassign a song to another active artist.
+
+The table stores `genre`, `versions`, `mood`, and `rhythm` as JSON text with
+SQLite shape checks. It also stores a normalized title key, record version, and
+UTC `created_at`, `updated_at`, and `deleted_at` timestamps. Each write and its
+audit entry commit in one D1 batch. The audit stores the operation, version,
+before/after song snapshots, changed field names, and time. Song history does not
+advance the People change feed.
+
+### Song JSON Standard
+
+Send the song object on create. D1 assigns the numeric ID. A create returns
+`201`, `Location`, and the record below; get, update, delete, and restore use the
+same record shape. Arrays and `rhythm` are native JSON values.
+
+```json
+{
+  "data": {
+    "song": {
+      "song_id": "example-first-light",
+      "people_id": "example-artist",
+      "song_name": "แสงแรก — First Light",
+      "language": "th",
+      "genre": ["Thai Pop"],
+      "versions": ["Warm Pop", "Modern Pop"],
+      "format": "short-hook",
+      "duration_seconds": 60,
+      "theme": null,
+      "mood": ["Hopeful"],
+      "rhythm": { "tempo": "Moderate", "bpm": 96, "time_signature": "4/4" },
+      "lyrics": "[Verse]\nแสงแรกของวัน\n\n[Chorus]\nA new day"
+    },
+    "meta": {
+      "id": 1,
+      "version": 1,
+      "created_at": "2026-12-14T04:00:00.000Z",
+      "updated_at": "2026-12-14T04:00:00.000Z",
+      "deleted_at": null
+    }
+  }
+}
+```
+
+`song_id` is a 3–120 character lowercase kebab-case slug. The route names
+`search`, `statistics`, and `check-duplicate` are reserved. `language` is a
+structurally valid language tag (e.g. `th`, `en`, `zh-Hant`), stored lowercase.
+Duration must be a positive integer and BPM, when supplied, a positive number.
+Music labels are extensible. Category arrays accept up to 50 nonblank strings
+(each up to 100 characters); an empty array is accepted. `rhythm` is an object
+and may contain extra JSON properties. Lyrics must be nonblank and may contain
+up to 50,000 characters; Unicode, spaces, and line breaks are preserved. Duration
+and rhythm may be production targets. Version entries are labels, not recordings.
+
+Song IDs stay reserved after deletion. An artist may have only one active song
+per title after Unicode NFC, case folding, and whitespace normalization.
+Different artists may share a title; a deleted song may be restored only if its
+artist is active and its title is still available for that artist.
+
+### REST and MCP
+
+All `/v1/songs` requests use `Authorization: Bearer $API_TOKEN`. MCP uses the
+existing OAuth scopes (`people:read` and `people:write`) and read-only key.
+Song write tools are unavailable to read-only clients. MCP lists and searches
+default to five records and return up to ten per call.
+
+| REST | MCP | Behavior |
+| --- | --- | --- |
+| `POST /v1/songs` | `create_song` | Create from the Song JSON; MCP accepts `{ song }`. |
+| `GET /v1/songs/{song_id}` | `get_song` | Get by ID. Use `include_deleted=true` to retrieve a deleted song. |
+| `GET /v1/songs` | `list_songs` | Paginate, filter, and sort. |
+| `GET /v1/songs/search` | `search_songs` | `q` matches a song title or ID, artist ID, or Thai/English artist name. |
+| `GET /v1/songs/check-duplicate` | `check_duplicate_song` | Check `song_id`, `people_id`, and `song_name`. Optional `exclude_song_id` ignores the current record when editing. |
+| `PATCH /v1/songs/{song_id}` | `update_song` | Update only supplied fields; MCP accepts `{ song_id, version, patch }`. |
+| `DELETE /v1/songs/{song_id}` | `delete_song` | Soft-delete; MCP accepts `{ song_id, version }`. |
+| `POST /v1/songs/{song_id}/restore` | `restore_song` | Restore; MCP accepts `{ song_id, version }`. |
+| `GET /v1/songs/statistics` | `get_song_statistics` | Calculate current statistics from D1. |
+
+List filters: `people_id`, `language`, `genre`, `versions`, `format`, `mood`,
+`min_duration`, `max_duration`, and `status=active|deleted|all`. Search accepts
+the same status values. Array filters match an exact label; duration bounds are
+inclusive. List uses `sort=id|song_id|song_name|duration_seconds|created_at|updated_at`
+and `order=asc|desc`. REST `page` defaults to 1 and `limit` defaults to 20 (max
+100). Lists return `{ data, pagination }`; search also returns `{ query: { q } }`.
+
+```sh
+curl -H "Authorization: Bearer $API_TOKEN" \
+  'http://127.0.0.1:8787/v1/songs?people_id=tham-tham&language=th&min_duration=45'
+
+curl -X PATCH -H "Authorization: Bearer $API_TOKEN" \
+  -H 'Content-Type: application/json' -H 'If-Match: "1"' \
+  -d '{"mood":["Hopeful","Warm"]}' \
+  'http://127.0.0.1:8787/v1/songs/example-first-light'
+```
+
+Updates, deletes, and restores require `If-Match` or a `version` query
+parameter. Error envelopes match People. Invalid data or an inactive artist
+returns `400`; unknown songs return `404`; duplicate ID/name and stale versions
+return `409` (stale versions include `details.current_version`); missing
+versions return `428`. Duplicate checks report conflicts without reserving
+an ID or title.
+
+Statistics report total, active, and deleted counts. Unique artists,
+`version_entries`, category breakdowns, and duration min/max/average use active
+songs. A song contributes once per distinct genre or mood; `version_entries`
+counts every element in `versions`. Duration aggregates are `null` when there
+are no active songs.
+
+### Release and initial registration
+
+Run `pnpm db:migrate:local` and verify locally first. For an approved production
+release, record a D1 recovery bookmark, confirm the pending migration, apply
+`0004_songs.sql` with `pnpm db:migrate:remote`, then deploy the verified `main`
+Worker. This additive migration needs no People backfill. Verify authenticated
+Songs and People reads, MCP discovery, and the expected unauthorized response.
+
+Register the initial THAM song through REST after release. Confirm `tham-tham`
+is active and look up `tham-yang-wai-pai-tor` with `include_deleted=true` first.
+If the active record already matches the approved song, return its existing
+`meta.id`. If it differs or is deleted, stop for review. Otherwise check for
+duplicates, POST the approved payload once, read it back, and compare all
+fields and statistics. If a concurrent create returns a duplicate conflict,
+look up the requested ID again and only treat it as success if the active
+record matches. Registration does not change the People record.
+
+## People migrations
 
 `migrations/0001_create_population.sql` creates the legacy table.
 `migrations/0002_people_api.sql` adds versions, timestamps, soft deletes, unique

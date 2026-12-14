@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
-  title: Chorn Planet People API
+  title: Chorn Planet Connect API
   version: 1.0.0
   description: |
-    REST API backed by Cloudflare D1 for the Chorn Planet population registry.
+    REST API backed by Cloudflare D1 for Chorn Planet People and Songs.
     D1 is the source of truth. Records are versioned, mutations are logged in the
     same transaction, and deletes are soft deletes.
 
@@ -18,8 +18,19 @@ tags:
   - name: Health
   - name: People
   - name: Sync
+  - name: Songs
 components:
   responses:
+    SongResult:
+      description: Song and its record metadata.
+      headers:
+        ETag:
+          schema: { type: string }
+        X-Record-Version:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SongResult" }
     Error:
       description: Error response.
       content:
@@ -31,6 +42,23 @@ components:
       type: http
       scheme: bearer
   parameters:
+    SongId:
+      name: song_id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/SongId" }
+    SongStatus:
+      name: status
+      in: query
+      schema: { type: string, enum: [active, deleted, all], default: active }
+    SongPage:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    SongLimit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
     PeopleId:
       name: people_id
       in: path
@@ -43,8 +71,8 @@ components:
       in: header
       required: false
       description: |
-        Record version, for example `"3"` or `3`. Required for PATCH and DELETE
-        unless the `version` query parameter is supplied.
+        Record version, for example `"3"` or `3`. Required for PATCH, DELETE,
+        and song restore unless the `version` query parameter is supplied.
       schema:
         type: string
     VersionQuery:
@@ -56,6 +84,142 @@ components:
         type: integer
         minimum: 1
   schemas:
+    SongId:
+      type: string
+      minLength: 3
+      maxLength: 120
+      pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+      description: Immutable slug. The names search, statistics, and check-duplicate are reserved.
+    SongLabel:
+      type: string
+      minLength: 1
+      maxLength: 100
+    SongCategoryList:
+      type: array
+      maxItems: 50
+      items: { $ref: "#/components/schemas/SongLabel" }
+    SongPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: &songFields
+        people_id:
+          type: string
+          description: Artist's People ID. The artist must be active on writes other than deletion.
+        song_name: { type: string, minLength: 1, maxLength: 300 }
+        language: { type: string, maxLength: 100, description: Valid language tag stored lowercase. }
+        genre: { $ref: "#/components/schemas/SongCategoryList" }
+        versions: { $ref: "#/components/schemas/SongCategoryList" }
+        format: { $ref: "#/components/schemas/SongLabel" }
+        duration_seconds: { type: integer, minimum: 1 }
+        theme: { type: string, nullable: true, maxLength: 2000 }
+        mood: { $ref: "#/components/schemas/SongCategoryList" }
+        rhythm:
+          type: object
+          additionalProperties: true
+          properties:
+            tempo: { $ref: "#/components/schemas/SongLabel" }
+            bpm: { type: number, minimum: 0, exclusiveMinimum: true }
+            time_signature: { $ref: "#/components/schemas/SongLabel" }
+        lyrics: { type: string, minLength: 1, maxLength: 50000, description: Nonblank text preserved verbatim. }
+    Song:
+      type: object
+      additionalProperties: false
+      required: [song_id, people_id, song_name, language, genre, versions, format, duration_seconds, theme, mood, rhythm, lyrics]
+      properties:
+        <<: *songFields
+        song_id: { $ref: "#/components/schemas/SongId" }
+      example:
+        song_id: example-first-light
+        people_id: example-artist
+        song_name: แสงแรก — First Light
+        language: th
+        genre: [Thai Pop]
+        versions: [Warm Pop, Modern Pop]
+        format: short-hook
+        duration_seconds: 60
+        theme: null
+        mood: [Hopeful]
+        rhythm: { tempo: Moderate, bpm: 96, time_signature: "4/4" }
+        lyrics: |-
+          [Verse]
+          แสงแรกของวัน
+
+          [Chorus]
+          A new day
+    SongRecord:
+      type: object
+      required: [song, meta]
+      properties:
+        song: { $ref: "#/components/schemas/Song" }
+        meta:
+          type: object
+          required: [id, version, created_at, updated_at, deleted_at]
+          properties:
+            id: { type: integer, minimum: 1 }
+            version: { type: integer, minimum: 1 }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            deleted_at: { type: string, format: date-time, nullable: true }
+    SongResult:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/SongRecord" }
+    SongList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/SongRecord" }
+        pagination:
+          type: object
+          required: [page, limit, total, total_pages]
+          properties:
+            page: { type: integer }
+            limit: { type: integer }
+            total: { type: integer }
+            total_pages: { type: integer }
+    SongStatistics:
+      type: object
+      properties:
+        total: { type: integer }
+        active: { type: integer }
+        deleted: { type: integer }
+        unique_artists: { type: integer }
+        version_entries: { type: integer, description: Entries in active song versions arrays. }
+        by_artist:
+          type: array
+          items:
+            type: object
+            properties: { people_id: { type: string }, count: { type: integer } }
+        by_language:
+          type: array
+          items:
+            type: object
+            properties: { language: { type: string }, count: { type: integer } }
+        by_genre:
+          type: array
+          items:
+            type: object
+            properties: { genre: { type: string }, count: { type: integer } }
+        by_format:
+          type: array
+          items:
+            type: object
+            properties: { format: { type: string }, count: { type: integer } }
+        by_mood:
+          type: array
+          items:
+            type: object
+            properties: { mood: { type: string }, count: { type: integer } }
+        duration:
+          type: object
+          properties:
+            min: { type: integer, nullable: true }
+            max: { type: integer, nullable: true }
+            average: { type: number, nullable: true }
     ThaiGender:
       type: string
       enum: [ผู้หญิง, ผู้ชาย, ภิกษุ, ภิกษุณี]
@@ -350,6 +514,10 @@ components:
                 - DUPLICATE_PEOPLE_ID
                 - DUPLICATE_GENDERCIDE
                 - DUPLICATE_NAME
+                - DUPLICATE_SONG_ID
+                - DUPLICATE_SONG_NAME
+                - INVALID_ARTIST
+                - SONG_NOT_DELETED
                 - DUPLICATE_OPERATION
                 - INVALID_PROJECT
                 - INVALID_PEOPLE_ID
@@ -913,3 +1081,176 @@ paths:
           $ref: "#/components/responses/Error"
         "428":
           $ref: "#/components/responses/Error"
+  /v1/songs:
+    get:
+      tags: [Songs]
+      summary: List songs
+      parameters:
+        - $ref: "#/components/parameters/SongPage"
+        - $ref: "#/components/parameters/SongLimit"
+        - $ref: "#/components/parameters/SongStatus"
+        - { name: people_id, in: query, schema: { type: string } }
+        - { name: language, in: query, schema: { type: string } }
+        - { name: genre, in: query, schema: { $ref: "#/components/schemas/SongLabel" } }
+        - { name: versions, in: query, schema: { $ref: "#/components/schemas/SongLabel" } }
+        - { name: format, in: query, schema: { $ref: "#/components/schemas/SongLabel" } }
+        - { name: mood, in: query, schema: { $ref: "#/components/schemas/SongLabel" } }
+        - { name: min_duration, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: max_duration, in: query, schema: { type: integer, minimum: 1 } }
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [id, song_id, song_name, duration_seconds, created_at, updated_at]
+            default: id
+        - { name: order, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
+      responses:
+        "200":
+          description: Page of songs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SongList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Songs]
+      summary: Create a song for an active artist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Song" }
+      responses:
+        "201":
+          description: Created song. D1 assigned the numeric ID in metadata.
+          headers:
+            Location: { schema: { type: string } }
+            ETag: { schema: { type: string } }
+            X-Record-Version: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SongResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+  /v1/songs/search:
+    get:
+      tags: [Songs]
+      summary: Search song titles, song IDs, and artist IDs or names
+      parameters:
+        - $ref: "#/components/parameters/SongPage"
+        - $ref: "#/components/parameters/SongLimit"
+        - $ref: "#/components/parameters/SongStatus"
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 100 } }
+      responses:
+        "200":
+          description: Matching songs and the echoed query.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/SongList"
+                  - type: object
+                    required: [query]
+                    properties:
+                      query:
+                        type: object
+                        required: [q]
+                        properties: { q: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/songs/check-duplicate:
+    get:
+      tags: [Songs]
+      summary: Check ID or active artist/title conflict
+      parameters:
+        - { name: song_id, in: query, required: true, schema: { $ref: "#/components/schemas/SongId" } }
+        - { name: people_id, in: query, required: true, schema: { type: string } }
+        - { name: song_name, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 300 } }
+        - { name: exclude_song_id, in: query, schema: { $ref: "#/components/schemas/SongId" } }
+      responses:
+        "200":
+          description: Duplicate status; does not reserve the ID or title.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [song_id, duplicate]
+                    properties:
+                      song_id: { $ref: "#/components/schemas/SongId" }
+                      duplicate: { type: boolean }
+                      conflict:
+                        type: object
+                        properties:
+                          code: { type: string, enum: [DUPLICATE_SONG_ID, DUPLICATE_SONG_NAME] }
+                          message: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/songs/statistics:
+    get:
+      tags: [Songs]
+      summary: Get current song counts and duration statistics
+      responses:
+        "200":
+          description: Counts from D1. Breakdown and duration statistics use active songs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/SongStatistics" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/songs/{song_id}:
+    parameters:
+      - $ref: "#/components/parameters/SongId"
+    get:
+      tags: [Songs]
+      summary: Get a song by its ID
+      parameters:
+        - { name: include_deleted, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { $ref: "#/components/responses/SongResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Songs]
+      summary: Update a song
+      parameters: &songVersionParameters
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/VersionQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SongPatch" }
+      responses:
+        <<: &songMutationResponses
+          "200": { $ref: "#/components/responses/SongResult" }
+          "400": { $ref: "#/components/responses/Error" }
+          "401": { $ref: "#/components/responses/Error" }
+          "404": { $ref: "#/components/responses/Error" }
+          "409": { $ref: "#/components/responses/Error" }
+          "428": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Songs]
+      summary: Soft-delete a song
+      parameters: *songVersionParameters
+      responses: *songMutationResponses
+  /v1/songs/{song_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/SongId"
+    post:
+      tags: [Songs]
+      summary: Restore a deleted song for an active artist
+      parameters: *songVersionParameters
+      responses: *songMutationResponses
