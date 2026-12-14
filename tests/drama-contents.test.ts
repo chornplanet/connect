@@ -42,6 +42,7 @@ describe("R2 Drama Contents", () => {
     const th = contentPayload(id);
     const en = contentPayload(id, "en");
     const key = `drama/life-story-${drama_trailer.year + 543}/${id}/th.json`;
+    expect(drama_trailer.data_path.th).toBe(`/${key}`);
     const draft = await api(`${base}/th?validate_only=true`, jsonBody(th));
     expect(await draft.json()).toEqual({ data: { drama_trailer_id: id, language: "th", object_key: key, valid: true } });
     expect(await env.DRAMA_CONTENT_BUCKET!.head(key)).toBeNull();
@@ -146,5 +147,7 @@ describe("R2 Drama Contents", () => {
     const year = update.status === 200 ? 2100 : drama_trailer.year;
     const { data } = await (await api(`${base}/${id}/th`)).json<z.infer<typeof dramaContentResult>>();
     expect(data.meta.object_key).toBe(`drama/life-story-${year + 543}/${id}/th.json`);
+    const trailer = await (await api(`/v1/drama/trailers/${id}`)).json<{ data: z.infer<typeof dramaTrailerRecord> }>();
+    expect(trailer.data.drama_trailer.data_path.th).toBe(`/${data.meta.object_key}`);
   });
 });

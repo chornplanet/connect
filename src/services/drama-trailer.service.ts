@@ -11,8 +11,9 @@ import {
 import { getSong } from "./song.service";
 
 type Operation = "create" | "update" | "delete" | "restore";
-type Trailer = DramaTrailer & { id: number };
-type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack";
+export type DramaTrailerDataPath = { th: string; en: string };
+type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath };
+type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack" | "data_path";
 type Flag = "is_youtube" | "is_tiktok" | "is_web";
 type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<Flag, number> & {
   version: number;
@@ -26,7 +27,7 @@ const selected = `t.id, t.drama_trailer_id, t.title_th, t.title_en, t.year, t.mo
   t.soundtrack, t.status, t.is_youtube, t.is_tiktok, t.is_web,
   t.version, t.created_at, t.updated_at, t.deleted_at,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
-   WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role`;
+   WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role, t.data_path`;
 
 function fromRow(row: Row) {
   const { version, created_at, updated_at, deleted_at, ...trailer } = row;
@@ -39,6 +40,7 @@ function fromRow(row: Row) {
       genre: JSON.parse(row.genre) as Trailer["genre"],
       storyboard: JSON.parse(row.storyboard) as Trailer["storyboard"],
       soundtrack: JSON.parse(row.soundtrack) as Trailer["soundtrack"],
+      data_path: JSON.parse(row.data_path) as DramaTrailerDataPath,
       is_youtube: Boolean(row.is_youtube),
       is_tiktok: Boolean(row.is_tiktok),
       is_web: Boolean(row.is_web),
@@ -146,7 +148,7 @@ function audit(
   return db.prepare(
     `INSERT INTO drama_trailer_change_log
        (drama_trailer_id, operation, version, snapshot, previous_snapshot, changed_fields, created_at)
-     SELECT drama_trailer_id, ?, version, json_set(?, '$.id', id), ?, ?, ?
+     SELECT drama_trailer_id, ?, version, json_set(?, '$.id', id, '$.data_path', json(data_path)), ?, ?, ?
      FROM drama_trailers WHERE drama_trailer_id = ? ${guard}`,
   ).bind(operation, JSON.stringify(trailer), previous && JSON.stringify(previous),
     changedFields && JSON.stringify(changedFields), timestamp, trailer.drama_trailer_id);
@@ -184,7 +186,7 @@ export async function changeDramaTrailer(
   }
   if (operation !== "restore" && meta.deleted_at !== null) throw notFound();
 
-  const { id: _id, ...current } = previous;
+  const { id: _id, data_path: _dataPath, ...current } = previous;
   const merged = dramaTrailerInput.safeParse(operation === "update" ? { ...current, ...change.patch } : current);
   if (!merged.success) {
     throw new ApiError(400, "VALIDATION_ERROR", "Trailer validation failed.", zodErrorDetails(merged.error));

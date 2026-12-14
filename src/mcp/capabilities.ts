@@ -2,7 +2,7 @@ import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "2.0.1" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "2.1.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),
@@ -20,7 +20,7 @@ export const connectInstructions = [
 export function capabilityGuide(domain?: CapabilityDomain) {
   return {
     server: connectServerInfo,
-    api_version: "2.0.1",
+    api_version: "2.1.0",
     schema_version: connectServerInfo.version,
     instructions: connectInstructions,
     relationships: {
@@ -33,6 +33,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
       drama_contract: {
         create: z.toJSONSchema(dramaTrailerInput, { io: "input" }),
         patch: z.toJSONSchema(dramaTrailerPatch, { io: "input" }),
+        data_path: "D1 derives the Thai and English paths from the trailer year plus 543 and its immutable ID. Omit data_path in writes; use Drama Contents reads to check availability.",
         examples: [
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },

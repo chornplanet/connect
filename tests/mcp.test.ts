@@ -433,7 +433,7 @@ describe("People MCP", () => {
       const drama = (await call("get_connect_capabilities", { domain: "drama" }, credential)).result.structuredContent;
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.0.1", schema_version: "2.0.1",
+        api_version: "2.1.0", schema_version: "2.1.0",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
@@ -485,7 +485,16 @@ describe("People MCP", () => {
     const rejected = await call("create_drama_trailer", { drama_trailer: withoutRole });
     expect(rejected.error ?? rejected.result?.isError).toBeTruthy();
     const created = (await call("create_drama_trailer", { drama_trailer })).result.structuredContent;
-    expect(created.data).toMatchObject({ drama_trailer, meta: { version: 1 } });
+    expect(created.data).toMatchObject({
+      drama_trailer: {
+        ...drama_trailer,
+        data_path: {
+          th: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/th.json`,
+          en: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/en.json`,
+        },
+      },
+      meta: { version: 1 },
+    });
     const path = `/api/drama/trailers/${drama_trailer_id}`;
     expect(await (await api(path)).json()).toEqual(created);
     expect((await call("get_drama_trailer", args, dot)).result.structuredContent).toEqual(created);

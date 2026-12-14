@@ -8,9 +8,10 @@ import { populationNameSnapshotSql, prepareNameKeyBackfill } from "../src/lib/na
 const [createMigration, apiMigration, ...laterMigrations] = env.TEST_MIGRATIONS;
 const roleMigration = laterMigrations.find(({ name }) => name === "0006_drama_trailer_lead_character_role.sql");
 const contentMigration = laterMigrations.find(({ name }) => name === "0007_drama_contents.sql");
+const dataPathMigration = laterMigrations.find(({ name }) => name === "0009_drama_trailer_data_path.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration) {
-  throw new Error("Expected the legacy, API, lead role, and Drama Contents migrations.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration) {
+  throw new Error("Expected the legacy, API, lead role, Drama Contents, and data path migrations.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -74,6 +75,15 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   await applyD1Migrations(env.DB, [contentMigration]);
   expect(await row.first()).toEqual(withRole);
   expect(await env.DB.prepare("SELECT count(*) AS total FROM drama_contents").first()).toEqual({ total: 0 });
+  await applyD1Migrations(env.DB, laterMigrations.slice(laterMigrations.indexOf(contentMigration) + 1,
+    laterMigrations.indexOf(dataPathMigration) + 1));
+  expect(await row.first()).toEqual({
+    ...withRole,
+    data_path: JSON.stringify({
+      th: `/drama/life-story-2569/${drama_trailer_id}/th.json`,
+      en: `/drama/life-story-2569/${drama_trailer_id}/en.json`,
+    }),
+  });
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
     .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });
   await env.DB.batch([

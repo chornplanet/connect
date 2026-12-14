@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Chorn Planet Connect API
-  version: 2.0.1
+  version: 2.1.0
   description: |
     Cloudflare D1 is the source of truth for People, Songs, and Drama Trailers.
     Cloudflare R2 is the source of truth for Drama Contents JSON. Both storage
@@ -240,11 +240,20 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [id, is_youtube, is_tiktok, is_web]
+            - required: [id, data_path, is_youtube, is_tiktok, is_web]
           properties:
             <<: *dramaTrailerFields
             id: { type: integer, minimum: 1, readOnly: true }
             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+            data_path:
+              type: object
+              readOnly: true
+              additionalProperties: false
+              required: [th, en]
+              description: Calculated using the trailer year plus 543. These paths do not indicate whether the objects exist.
+              properties:
+                th: { type: string, example: /drama/life-story-2569/the-day-no-one-sees-us/th.json }
+                en: { type: string, example: /drama/life-story-2569/the-day-no-one-sees-us/en.json }
         meta:
           type: object
           required: [version, created_at, updated_at, deleted_at]
