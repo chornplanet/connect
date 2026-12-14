@@ -1,0 +1,623 @@
+import { env } from "cloudflare:workers";
+import { createExecutionContext } from "cloudflare:test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import app from "../src/index";
+import { authorizationServer } from "../src/mcp/auth";
+import { api, personPayload } from "./helpers";
+
+const origin = "https://api.test";
+const resource = `${origin}/mcp`;
+const dotKey = "test-dot-read-token";
+const bindings = {
+  ...env,
+  MCP_RESOURCE_URL: resource,
+  MCP_DOT_READ_TOKEN: dotKey,
+  GITHUB_CLIENT_ID: "test-github-client",
+  GITHUB_CLIENT_SECRET: "test-github-secret",
+  MCP_GITHUB_ADMINS: '{"177541703":"write","1001":"read"}',
+};
+const dot = { "X-API-Key": dotKey };
+const negotiation = { Accept: "application/json, text/event-stream" };
+const clientInfo = { name: "people-tests", version: "1.0.0" };
+
+let reader: Record<string, string>;
+let writer: Record<string, string>;
+const redirectUri = "https://client.test/callback";
+const verifier = "test-1234567890-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+function route(path: string, init?: RequestInit, overrides = {}) {
+  return app.request(`${origin}${path}`, init, { ...bindings, ...overrides }, createExecutionContext());
+}
+
+async function challenge(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+async function authorizeUrl(clientId: string, scope: string, redirect = redirectUri) {
+  return `/oauth/authorize?${new URLSearchParams({
+    client_id: clientId, redirect_uri: redirect, response_type: "code", scope, resource,
+    code_challenge: await challenge(verifier), code_challenge_method: "S256", state: "client-state",
+  })}`;
+}
+
+function exchange(clientId: string, code: string, codeVerifier = verifier, target = resource, redirect = redirectUri) {
+  return route("/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      grant_type: "authorization_code", client_id: clientId, code, resource: target,
+      redirect_uri: redirect, code_verifier: codeVerifier,
+    }),
+  });
+}
+
+async function issueToken(scopes: string[], userId: string) {
+  const oauth = authorizationServer(new URL(resource)).getOAuthApi(bindings);
+  const { clientId } = await oauth.createClient({ redirectUris: [redirectUri], tokenEndpointAuthMethod: "none" });
+  const request = await oauth.parseAuthRequest(new Request(origin + await authorizeUrl(clientId, scopes.join(" "))));
+  const { redirectTo } = await oauth.completeAuthorization({ request, userId, scope: scopes, metadata: {}, props: {} });
+  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!);
+  expect(response.status).toBe(200);
+  const { access_token, refresh_token } = await response.json<{ access_token: string; refresh_token: string }>();
+  return { headers: { Authorization: `Bearer ${access_token}` }, refresh_token, clientId };
+}
+
+beforeAll(async () => {
+  reader = (await issueToken(["people:read"], "1001")).headers;
+  const grant = await issueToken(["people:read", "people:write"], "177541703");
+  writer = grant.headers;
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+function rpc(method: string, params: object, auth: HeadersInit = {}, modern = false, overrides = {}) {
+  const headers = new Headers(auth);
+  headers.set("Accept", negotiation.Accept);
+  headers.set("Content-Type", "application/json");
+  if (modern) {
+    headers.set("MCP-Protocol-Version", "2026-07-28");
+    headers.set("MCP-Method", method);
+    if ("name" in params && typeof params.name === "string") headers.set("MCP-Name", params.name);
+    params = {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": clientInfo,
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    };
+  } else if (method !== "initialize") {
+    headers.set("MCP-Protocol-Version", "2025-11-25");
+  }
+  return route("/mcp", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      ...(method === "notifications/initialized" ? {} : { id: 1 }),
+      method,
+      params,
+    }),
+  }, overrides);
+}
+
+async function responseBody(response: Response) {
+  const text = await response.text();
+  expect(response.status, text).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  if (response.headers.get("Content-Type")?.includes("text/event-stream")) {
+    const event = text.split("\n").find((line) => line.startsWith("data: "));
+    if (!event) throw new Error("Missing MCP response event.");
+    return JSON.parse(event.slice(6));
+  }
+  return JSON.parse(text);
+}
+
+async function call(name: string, args: object, auth: HeadersInit = writer) {
+  return responseBody(await rpc("tools/call", { name, arguments: args }, auth));
+}
+
+async function changesFor(peopleId: string) {
+  return env.DB.prepare("SELECT operation, version FROM change_log WHERE people_id = ? ORDER BY id")
+    .bind(peopleId).all();
+}
+
+describe("People MCP", () => {
+  it("advertises CIMD and DCR and completes a GitHub-backed PKCE authorization", async () => {
+    const discovery = await route("/.well-known/oauth-authorization-server");
+    expect(discovery.status).toBe(200);
+    expect(await discovery.json()).toMatchObject({
+      issuer: origin,
+      registration_endpoint: `${origin}/oauth/register`,
+      code_challenge_methods_supported: ["S256"],
+      client_id_metadata_document_supported: true,
+      token_endpoint_auth_methods_supported: expect.arrayContaining(["none", "private_key_jwt"]),
+      scopes_supported: ["people:read", "people:write"],
+    });
+    const registration = await route("/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        client_name: "<script>Client</script>",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(registration.status).toBe(201);
+    const { client_id } = await registration.json<{ client_id: string }>();
+    const path = await authorizeUrl(client_id, "");
+    expect((await route(path.replace("client.test", "other.test"))).status).toBe(400);
+    const noPkce = new URL(origin + path);
+    noPkce.searchParams.delete("code_challenge");
+    noPkce.searchParams.delete("code_challenge_method");
+    expect((await route(noPkce.pathname + noPkce.search)).headers.get("Location")).toContain("error=");
+
+    const consent = await route(path);
+    expect(consent.status).toBe(200);
+    const html = await consent.text();
+    expect(html).toContain("&#60;script&#62;Client&#60;/script&#62;");
+    const handle = html.match(/name="handle" value="([^"]+)"/)![1];
+    const cookie = consent.headers.getSetCookie()[0].split(";")[0];
+    const approval = (headers = {}) => route("/oauth/authorize", {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "approve" }),
+      headers,
+    });
+    expect((await approval()).status).toBe(400);
+    const outbound = await approval({ Cookie: cookie });
+    const github = new URL(outbound.headers.get("Location")!);
+    expect(github.origin + github.pathname).toBe("https://github.com/login/oauth/authorize");
+    expect(github.searchParams.get("code_challenge_method")).toBe("S256");
+    const upstreamCookie = outbound.headers.getSetCookie().find((value) => value.startsWith("__Host-oauth-upstream-"))!;
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit) => {
+      if (input === "https://github.com/login/oauth/access_token") {
+        const form = new URLSearchParams(String(init.body));
+        expect(await challenge(form.get("code_verifier")!)).toBe(github.searchParams.get("code_challenge"));
+        expect(form.get("redirect_uri")).toBe(`${origin}/oauth/github/callback`);
+        return Response.json({ access_token: "github-fixture" });
+      }
+      expect(input).toBe("https://api.github.com/user");
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer github-fixture");
+      return Response.json({ id: 177541703 });
+    }));
+    const callback = `/oauth/github/callback?code=github-code&state=${github.searchParams.get("state")}`;
+    expect((await route(callback)).status).toBe(400);
+    const headers = { Cookie: upstreamCookie.split(";")[0] };
+    const result = await route(callback, { headers });
+    const redirect = new URL(result.headers.get("Location")!);
+    expect(redirect.searchParams.get("iss")).toBe(origin);
+    expect(redirect.searchParams.get("state")).toBe("client-state");
+    expect((await route(callback, { headers })).status).toBe(400);
+    const code = redirect.searchParams.get("code")!;
+    expect(code).toBeTruthy();
+    expect((await exchange(client_id, code, verifier, "https://other.test/mcp")).status).toBe(400);
+    expect((await exchange(client_id, code, "wrong-verifier")).status).toBe(400);
+    const tokens = await exchange(client_id, code);
+    expect(tokens.status).toBe(200);
+    const access = await tokens.json<{ access_token: string; scope: string }>();
+    expect(access.scope).toBe("people:read");
+    const stats = await call("get_population_statistics", {}, { Authorization: `Bearer ${access.access_token}` });
+    expect(stats.result.structuredContent.data.total).toBeGreaterThanOrEqual(269);
+    expect((await exchange(client_id, code)).status).toBe(400);
+    const revocation = await route("/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        client_id, token: access.access_token, token_type_hint: "access_token",
+      }),
+    });
+    expect(revocation.status).toBe(200);
+    expect((await rpc("tools/list", {}, { Authorization: `Bearer ${access.access_token}` })).status).toBe(401);
+  });
+
+  it("accepts a CIMD loopback callback and denies a GitHub user outside the allowlist", async () => {
+    const clientId = "https://client.test/oauth-metadata.json";
+    vi.stubGlobal("fetch", vi.fn(async (input: URL | string | Request) => {
+      if (String(input) === "https://github.com/login/oauth/access_token") {
+        return Response.json({ access_token: "github-fixture" });
+      }
+      if (String(input) === "https://api.github.com/user") return Response.json({ id: 987654321 });
+      expect(String(input)).toBe(clientId);
+      return Response.json({
+        client_id: clientId,
+        client_name: "CIMD client",
+        redirect_uris: ["http://127.0.0.1/callback/codex-id"],
+        token_endpoint_auth_method: "none",
+      });
+    }));
+    const path = await authorizeUrl(clientId, "people:read", "http://127.0.0.1:43210/callback/codex-id");
+    const consent = await route(path);
+    expect(consent.status).toBe(200);
+    const html = await consent.text();
+    expect(html).toContain("Published by <strong>client.test</strong>");
+    const outbound = await route("/oauth/authorize", {
+      method: "POST",
+      body: new URLSearchParams({ handle: html.match(/name="handle" value="([^"]+)"/)![1], decision: "approve" }),
+      headers: { Cookie: consent.headers.getSetCookie()[0].split(";")[0] },
+    });
+    const state = new URL(outbound.headers.get("Location")!).searchParams.get("state");
+    const upstreamCookie = outbound.headers.getSetCookie().find((value) => value.startsWith("__Host-oauth-upstream-"))!;
+    const result = await route(`/oauth/github/callback?code=github-code&state=${state}`, {
+      headers: { Cookie: upstreamCookie.split(";")[0] },
+    });
+    const redirect = new URL(result.headers.get("Location")!);
+    expect(redirect.origin).toBe("http://127.0.0.1:43210");
+    expect(redirect.searchParams.get("error")).toBe("access_denied");
+    expect(redirect.searchParams.has("code")).toBe(false);
+  });
+
+  it("honors an administrator downgrade on existing access tokens and refreshes", async () => {
+    const grant = await issueToken(["people:read", "people:write"], "177541703");
+    const restricted = { MCP_GITHUB_ADMINS: '{"177541703":"read"}' };
+    const body = new URLSearchParams({
+      grant_type: "refresh_token", client_id: grant.clientId, refresh_token: grant.refresh_token,
+    });
+    const refreshed = await route("/oauth/token", { method: "POST", body });
+    expect(refreshed.status).toBe(200);
+    const tokens = await refreshed.json<{ access_token: string; refresh_token: string }>();
+    const auth = { Authorization: `Bearer ${tokens.access_token}` };
+    expect((await rpc("tools/list", {}, auth, false, restricted)).status).toBe(200);
+    expect((await rpc("tools/call", {
+      name: "create_person", arguments: { person: personPayload("Downgraded") },
+    }, auth, true, restricted)).status).toBe(403);
+    body.set("refresh_token", tokens.refresh_token);
+    const denied = await route("/oauth/token", { method: "POST", body }, restricted);
+    expect(denied.status).toBe(400);
+    expect(await denied.json()).toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("negotiates legacy Streamable HTTP and discovers all nine tools", async () => {
+    const initialize = await rpc("initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo,
+    }, writer);
+    expect(initialize.headers.get("MCP-Session-Id")).toBeNull();
+    expect((await responseBody(initialize)).result).toMatchObject({
+      protocolVersion: "2025-11-25",
+      serverInfo: { name: "chorn-planet-people" },
+      capabilities: { tools: {} },
+    });
+    const notification = await rpc("notifications/initialized", {}, writer);
+    expect(notification.status).toBe(202);
+    expect(await notification.text()).toBe("");
+
+    const { result } = await responseBody(await rpc("tools/list", {}, writer));
+    expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+      "assign_person_to_project", "check_duplicate_person", "create_person",
+      "get_available_people", "get_person", "get_population_statistics",
+      "list_people", "search_people", "update_person",
+    ]);
+    expect(result.tools).toContainEqual(expect.objectContaining({
+      name: "update_person",
+      annotations: expect.objectContaining({ readOnlyHint: false }),
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["people:read", "people:write"] }] },
+    }));
+    expect((await app.request(resource, { headers: { ...dot, Accept: "text/event-stream" } }, bindings)).status)
+      .toBe(405);
+  });
+
+  it("discovers and calls tools without initialization on the current protocol", async () => {
+    const discovery = await responseBody(await rpc("server/discover", {}, writer, true));
+    expect(discovery.result).toBeDefined();
+    const list = await responseBody(await rpc("tools/list", {}, writer, true));
+    expect(list.result.tools).toHaveLength(9);
+    const result = await responseBody(await rpc("tools/call", {
+      name: "get_population_statistics", arguments: {},
+    }, reader, true));
+    expect(result.result.structuredContent.data.total).toBeGreaterThanOrEqual(269);
+    const denied = await rpc("tools/call", {
+      name: "create_person", arguments: { person: personPayload("DeniedModern") },
+    }, reader, true);
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("WWW-Authenticate")).toContain("insufficient_scope");
+  });
+
+  it("publishes protected-resource metadata and rejects untrusted requests", async () => {
+    const noAuth = await rpc("tools/list", {});
+    expect(noAuth.status).toBe(401);
+    expect(noAuth.headers.get("WWW-Authenticate")).toContain(`${origin}/.well-known/oauth-protected-resource/mcp`);
+    const metadata = await app.request(`${origin}/.well-known/oauth-protected-resource/mcp`, {}, bindings);
+    expect(await metadata.json()).toMatchObject({
+      resource,
+      authorization_servers: [origin],
+      scopes_supported: ["people:read"],
+    });
+
+    expect((await rpc("tools/list", {}, { ...dot, Origin: "https://untrusted.test" })).status).toBe(403);
+    expect((await rpc("tools/list", {}, { "X-API-Key": "wrong-key" })).status).toBe(401);
+    expect((await rpc("tools/list", {}, { ...dot, ...writer })).status).toBe(401);
+    expect((await rpc("tools/list", {}, { Authorization: `Bearer ${env.API_TOKEN}` })).status).toBe(401);
+    expect((await rpc("tools/list", {}, { Authorization: "Bearer invalid-token" })).status).toBe(401);
+    expect((await rpc("tools/list", {}, writer, false, { MCP_GITHUB_ADMINS: "{}" })).status).toBe(401);
+    const writeOnly = await issueToken(["people:write"], "177541703");
+    expect((await rpc("tools/list", {}, writeOnly.headers)).status).toBe(403);
+    expect((await api("/v1/people", {}, dotKey)).status).toBe(401);
+  });
+
+  it("supports browser OAuth discovery without relaxing tool authentication", async () => {
+    const browserOrigin = "https://chatgpt.com";
+    const headers = { Origin: browserOrigin };
+    const overrides = { MCP_ALLOWED_ORIGINS: browserOrigin };
+    for (const [canonical, fallback] of [
+      ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"],
+      ["/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp"],
+    ]) {
+      const expected = await route(canonical, { headers });
+      const alias = await route(fallback, { headers });
+      expect(expected.status).toBe(200);
+      expect(alias.status).toBe(200);
+      expect(await alias.json()).toEqual(await expected.json());
+    }
+    const preflight = await route("/mcp", {
+      method: "OPTIONS",
+      headers: {
+        ...headers,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type,mcp-protocol-version",
+      },
+    }, overrides);
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe(browserOrigin);
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain("Authorization");
+    const discovery = await rpc("tools/list", {}, headers, false, overrides);
+    expect(discovery.status).toBe(401);
+    expect(discovery.headers.get("WWW-Authenticate")).toBe(
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="people:read"`,
+    );
+    expect(discovery.headers.get("Access-Control-Allow-Origin")).toBe(browserOrigin);
+    expect(discovery.headers.get("Access-Control-Expose-Headers")).toContain("WWW-Authenticate");
+    const authorized = await rpc("tools/list", {}, { ...headers, ...reader }, false, overrides);
+    expect(authorized.headers.get("Access-Control-Allow-Origin")).toBe(browserOrigin);
+    const catalog = await responseBody(authorized);
+    expect(catalog.result.tools.some((tool: { name: string }) => tool.name === "get_population_statistics")).toBe(true);
+    expect((await rpc("tools/list", {}, { ...reader, Origin: "https://untrusted.test" }, false, overrides)).status).toBe(403);
+  });
+
+  it("keeps read-only calls separate from writes", async () => {
+    const catalog = await responseBody(await rpc("tools/list", {}, dot));
+    expect(catalog.result.tools).toHaveLength(6);
+    expect(catalog.result.tools.every((tool: { annotations: { readOnlyHint: boolean } }) =>
+      tool.annotations.readOnlyHint)).toBe(true);
+    const person = personPayload("Denied", { people_id: "denied-person" });
+    const peopleId = "kaew-pawonrat";
+    const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    const cases = [
+      ["create_person", { person }],
+      ["update_person", { people_id: peopleId, version: current.meta.version, patch: { age: 99 } }],
+      ["assign_person_to_project", { people_id: peopleId, version: current.meta.version, project: "drama" }],
+    ] as const;
+    for (const [name, args] of cases) {
+      const dotResult = await call(name, args, dot);
+      expect(dotResult.error ?? dotResult.result?.isError).toBeTruthy();
+      const oauthResult = await call(name, args, reader);
+      expect(oauthResult.result.isError).toBe(true);
+      expect(oauthResult.result._meta["mcp/www_authenticate"][0]).toContain("people:write");
+      const modern = await rpc("tools/call", { name, arguments: args }, reader, true);
+      expect(modern.status).toBe(403);
+      expect(modern.headers.get("WWW-Authenticate")).toContain("insufficient_scope");
+    }
+    expect((await changesFor("denied-person")).results).toEqual([]);
+    expect((await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data).toEqual(current);
+    expect((await changesFor(peopleId)).results).toEqual([{ operation: "create", version: 1 }]);
+  });
+
+  it("bounds work before dispatching any tool in a request", async () => {
+    const headers = { ...writer, ...negotiation, "Content-Type": "application/json" };
+    const request = {
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "create_person", arguments: { person: personPayload("Batched", { people_id: "batched-person" }) } },
+    };
+    const batch = await app.request(resource, { method: "POST", headers, body: JSON.stringify([request]) }, bindings);
+    expect(batch.status).toBe(400);
+    expect((await changesFor("batched-person")).results).toEqual([]);
+    const large = await app.request(resource, { method: "POST", headers, body: " ".repeat(512 * 1024 + 1) }, bindings);
+    expect(large.status).toBe(413);
+  });
+
+  it("shares validated writes, duplicate checks, versions, and change history with REST", async () => {
+    const peopleId = "mcp-new-person";
+    const person = personPayload("McpNew", { people_id: peopleId });
+    const duplicateArgs = {
+      people_id: peopleId,
+      th_info: { nickname: person.th_info.nickname, firstname: person.th_info.firstname },
+      en_info: { nickname: person.en_info.nickname, firstname: person.en_info.firstname },
+    };
+    expect((await call("check_duplicate_person", duplicateArgs, reader)).result.structuredContent.duplicate)
+      .toBe(false);
+    const invalid = await call("create_person", { person: { ...person, en_info: { ...person.en_info, gender: "Male" } } });
+    expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
+    expect((await changesFor(peopleId)).results).toEqual([]);
+
+    const clientNumber = await call("create_person", { person: { ...person, id: 9999 } });
+    expect(clientNumber.error ?? clientNumber.result?.isError).toBeTruthy();
+    const created = await call("create_person", { person });
+    expect(created.result.structuredContent.data.person).toEqual({
+      ...person, id: expect.any(Number), gendercide: expect.stringMatching(/^w\d{4,}$/),
+    });
+    expect(created.result.structuredContent.data.meta.version).toBe(1);
+    expect((await call("check_duplicate_person", duplicateArgs)).result.structuredContent.conflict.code)
+      .toBe("DUPLICATE_NAME");
+
+    const original = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    const restUpdated = await api(`/v1/people/${peopleId}`, {
+      method: "PATCH", headers: { "If-Match": `"${original.meta.version}"` }, body: JSON.stringify({ age: 30 }),
+    });
+    expect(restUpdated.status).toBe(200);
+    const read = await call("get_person", { people_id: peopleId }, dot);
+    expect(read.result.structuredContent.data).toMatchObject({ person: { age: 30 }, meta: { version: 2 } });
+    const version = read.result.structuredContent.data.meta.version;
+    const invalidPatch = await call("update_person", {
+      people_id: peopleId, version, patch: { en_info: { gender: "Male" } },
+    });
+    expect(invalidPatch.result.structuredContent.error.code).toBe("VALIDATION_ERROR");
+    const updated = await call("update_person", { people_id: peopleId, version, patch: { age: 31 } });
+    expect(updated.result.structuredContent.data.meta.version).toBe(3);
+
+    const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    const assignment = { people_id: peopleId, version: current.meta.version, project: "drama" };
+    const [first, second] = await Promise.all([
+      call("assign_person_to_project", assignment),
+      call("assign_person_to_project", assignment),
+    ]);
+    const [won, lost] = [first.result, second.result].sort((a, b) => Number(a.isError) - Number(b.isError));
+    expect(won.structuredContent.data.person).toEqual({ ...current.person, is_drama: true });
+    expect(won.structuredContent.data.meta.version).toBe(current.meta.version + 1);
+    expect(lost.structuredContent.error).toMatchObject({ code: "VERSION_CONFLICT", details: { current_version: 4 } });
+    const restRead = await api(`/v1/people/${peopleId}`);
+    expect(await restRead.json()).toEqual(won.structuredContent);
+    const search = await call("search_people", { q: "TestMcpNew", lang: "en" }, dot);
+    expect(search.result.structuredContent.data).toEqual([won.structuredContent.data]);
+    const list = await call("list_people", { is_drama: true, sort: "id", order: "desc", limit: 1 }, dot);
+    expect(list.result.structuredContent.data).toEqual([won.structuredContent.data]);
+    const available = await call("get_available_people", { project: "drama", limit: 10 }, dot);
+    expect(available.result.structuredContent.data).toHaveLength(10);
+    expect(available.result.structuredContent.data.every(
+      (entry: { person: { is_drama: boolean } }) => !entry.person.is_drama,
+    )).toBe(true);
+    expect((await changesFor(peopleId)).results).toEqual([
+      { operation: "create", version: 1 }, { operation: "update", version: 2 },
+      { operation: "update", version: 3 }, { operation: "update", version: 4 },
+    ]);
+  });
+
+  it.each([
+    { key: "exact", field: "en_info", stored: "Alice", candidate: "Alice" },
+    { key: "ascii-case", field: "en_info", stored: "Alice", candidate: "ALICE" },
+    { key: "accented-exact", field: "en_info", stored: "Élodie", candidate: "Élodie" },
+    { key: "accented-case", field: "en_info", stored: "Élodie", candidate: "élodie" },
+    { key: "canonical-form", field: "en_info", stored: "Élodie", candidate: "E\u0301lodie" },
+    { key: "thai-whitespace", field: "th_info", stored: "แสง  ดาว", candidate: " \u00a0แสง\tดาว " },
+  ] as const)("detects $key full-name duplicates on MCP create and update", async ({ key, field, stored, candidate }) => {
+    const originalId = `original-${key}`;
+    const otherId = `duplicate-${key}`;
+    const original = personPayload(`Original-${key}`, { people_id: originalId });
+    const other = personPayload(`Other-${key}`, { people_id: otherId });
+    original[field].nickname = stored;
+    const created = await call("create_person", { person: original });
+    expect(created.result.structuredContent.data.person.people_id).toBe(originalId);
+    expect(created.result.structuredContent.data.person[field].nickname).toBe(stored);
+    const duplicate = {
+      ...other, [field]: { ...original[field], nickname: candidate },
+    };
+    const conflict = { code: "DUPLICATE_NAME", details: { field, people_id: originalId } };
+    const checked = await call("check_duplicate_person", {
+      people_id: otherId,
+      th_info: { nickname: duplicate.th_info.nickname, firstname: duplicate.th_info.firstname },
+      en_info: { nickname: duplicate.en_info.nickname, firstname: duplicate.en_info.firstname },
+    }, reader);
+    expect(checked.result.structuredContent).toMatchObject({ duplicate: true, conflict });
+    const rejected = await call("create_person", { person: duplicate });
+    expect(rejected.result.structuredContent.error).toMatchObject(conflict);
+    expect((await changesFor(otherId)).results).toEqual([]);
+
+    await call("create_person", { person: other });
+    const current = (await call("get_person", { people_id: otherId }, reader)).result.structuredContent.data;
+    const update = await call("update_person", {
+      people_id: otherId, version: current.meta.version, patch: { [field]: duplicate[field] },
+    });
+    expect(update.result.structuredContent.error).toMatchObject(conflict);
+    expect((await changesFor(otherId)).results).toEqual([{ operation: "create", version: current.meta.version }]);
+  });
+
+  it("allows only one normalized duplicate when REST and MCP create concurrently", async () => {
+    const restId = "cross-api-rest";
+    const mcpId = "cross-api-mcp";
+    const rest = personPayload("CrossApiRest", { people_id: restId });
+    const mcp = personPayload("CrossApiMcp", { people_id: mcpId });
+    rest.en_info.nickname = "Élodie";
+    rest.en_info.firstname = "Race  Example";
+    mcp.en_info.nickname = "e\u0301lodie";
+    mcp.en_info.firstname = "race\u00a0example";
+    const [restResponse, mcpResponse] = await Promise.all([
+      api("/v1/people", { method: "POST", body: JSON.stringify(rest) }),
+      call("create_person", { person: mcp }),
+    ]);
+    const restResult = await restResponse.json<{ error?: { code: string } }>();
+    const mcpResult = mcpResponse.result.structuredContent;
+    const restWon = restResponse.status === 201;
+    expect(restResponse.status).toBe(restWon ? 201 : 409);
+    expect(mcpResponse.result.isError).toBe(restWon);
+    expect(restWon ? mcpResult : restResult).toMatchObject({ error: { code: "DUPLICATE_NAME" } });
+    expect((await changesFor(restWon ? restId : mcpId)).results)
+      .toEqual([{ operation: "create", version: 1 }]);
+    expect((await changesFor(restWon ? mcpId : restId)).results).toEqual([]);
+  });
+
+  it("commits exactly one of two concurrent updates from the same fetched version", async () => {
+    const peopleId = "mcp-racing-updates";
+    await call("create_person", { person: personPayload("RacingUpdates", { people_id: peopleId }) });
+    const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    const attempts = await Promise.all([31, 32].map((age) => call("update_person", {
+      people_id: peopleId, version: current.meta.version, patch: { age },
+    })));
+    const [won, lost] = attempts.map(({ result }) => result).sort((a, b) => Number(a.isError) - Number(b.isError));
+    const nextVersion = current.meta.version + 1;
+    const saved = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    expect(saved).toEqual(won.structuredContent.data);
+    expect(saved.meta.version).toBe(nextVersion);
+    expect(lost.structuredContent.error).toMatchObject({
+      code: "VERSION_CONFLICT", details: { current_version: nextVersion },
+    });
+    const log = await env.DB.prepare(
+      "SELECT version, snapshot, previous_snapshot, changed_fields FROM change_log WHERE people_id = ? AND operation = 'update'",
+    ).bind(peopleId).all<{ version: number; snapshot: string; previous_snapshot: string; changed_fields: string }>();
+    expect(log.results).toHaveLength(1);
+    const [change] = log.results;
+    expect(change.version).toBe(nextVersion);
+    expect(JSON.parse(change.snapshot)).toEqual(saved.person);
+    expect(JSON.parse(change.previous_snapshot)).toEqual(current.person);
+    expect(JSON.parse(change.changed_fields)).toEqual(["age"]);
+  });
+
+  it("rolls back MCP writes when the change-log insert fails", async () => {
+    const peopleId = "mcp-rollback-existing";
+    const newId = "mcp-rollback-new";
+    await call("create_person", { person: personPayload("RollbackExisting", { people_id: peopleId }) });
+    const current = (await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data;
+    await env.DB.prepare(`
+      CREATE TRIGGER fail_mcp_test_change BEFORE INSERT ON change_log
+      WHEN NEW.people_id IN ('mcp-rollback-existing', 'mcp-rollback-new')
+      BEGIN SELECT RAISE(ABORT, 'simulated change-log failure'); END
+    `).run();
+    try {
+      const version = current.meta.version;
+      const attempts = [
+        ["create_person", { person: personPayload("RollbackNew", { people_id: newId }) }],
+        ["update_person", { people_id: peopleId, version, patch: { age: 35 } }],
+        ["assign_person_to_project", { people_id: peopleId, version, project: "drama" }],
+      ] as const;
+      for (const [tool, args] of attempts) {
+        const result = await call(tool, args);
+        expect(result.result.structuredContent.error.code).toBe("INTERNAL_ERROR");
+      }
+      const missing = await call("get_person", { people_id: newId }, reader);
+      expect(missing.result.structuredContent.error.code).toBe("NOT_FOUND");
+      expect((await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data).toEqual(current);
+      expect((await changesFor(newId)).results).toEqual([]);
+      expect((await changesFor(peopleId)).results).toEqual([{ operation: "create", version: current.meta.version }]);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER fail_mcp_test_change").run();
+    }
+  });
+
+  it("preserves unique population numbers and gendercide values under concurrent creates", async () => {
+    const generated = await Promise.all(["GeneratedA", "GeneratedB"].map((suffix) =>
+      call("create_person", { person: personPayload(suffix) })));
+    const people = generated.map(({ result }) => result.structuredContent.data.person);
+    expect(new Set(people.map(({ id }) => id)).size).toBe(2);
+    expect(new Set(people.map(({ gendercide }) => gendercide)).size).toBe(2);
+    for (const person of people) {
+      expect(Number.isSafeInteger(person.id) && person.id > 0).toBe(true);
+      expect(person.gendercide).toMatch(/^w\d{4,}$/);
+      expect((await changesFor(person.people_id)).results).toEqual([{ operation: "create", version: 1 }]);
+    }
+    const a = personPayload("RaceA", { people_id: "race-a", gendercide: "w0998" });
+    const b = personPayload("RaceB", { people_id: "race-b", gendercide: "w0998" });
+    const pair = await Promise.all([call("create_person", { person: a }), call("create_person", { person: b })]);
+    const [won, lost] = pair.map(({ result }) => result).sort((a, b) => Number(a.isError) - Number(b.isError));
+    expect(lost.structuredContent.error.code).toBe("DUPLICATE_GENDERCIDE");
+    const winnerId = won.structuredContent.data.person.people_id;
+    const idConflict = await call("create_person", { person: { ...personPayload("RaceC"), people_id: winnerId } });
+    expect(idConflict.result.structuredContent.error.code).toBe("DUPLICATE_PEOPLE_ID");
+    expect((await changesFor(winnerId)).results).toEqual([{ operation: "create", version: 1 }]);
+  });
+});

@@ -1,0 +1,27 @@
+export interface AppEnv {
+  DB: D1Database;
+  API_TOKEN: string;
+  MCP_RESOURCE_URL?: string;
+  OAUTH_KV: KVNamespace;
+  OAUTH_RATE_LIMITER: RateLimit;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  MCP_GITHUB_ADMINS?: string;
+  MCP_DOT_READ_TOKEN?: string;
+  MCP_ALLOWED_ORIGINS?: string;
+}
+
+export interface AppVariables {
+  requestId: string;
+}
+
+export type AppContext = {
+  Bindings: AppEnv;
+  Variables: AppVariables;
+};
+
+declare global {
+  namespace Cloudflare {
+    interface Env extends AppEnv {}
+  }
+}

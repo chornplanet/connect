@@ -1,0 +1,42 @@
+{
+  "name": "d1-sqlite",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.6",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "wrangler deploy --dry-run --outdir=dist",
+    "check": "tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "registry:check": "node head_people.ts --check",
+    "registry:apply": "node head_people.ts --apply",
+    "import:generate": "node import_population.ts",
+    "db:migrate:local": "wrangler d1 migrations apply chornplanet --local && node prepare_name_keys.ts apply-local",
+    "db:bootstrap:local": "wrangler d1 execute chornplanet --local --file=migrations/0001_create_population.sql && node import_population.ts && wrangler d1 execute chornplanet --local --file=.wrangler/population-import.sql && pnpm db:migrate:local",
+    "db:import:local": "wrangler d1 execute chornplanet --local --file=.wrangler/population-import.sql",
+    "db:migrate:remote": "wrangler d1 migrations apply chornplanet --remote",
+    "db:import:remote": "wrangler d1 execute chornplanet --remote --file=.wrangler/population-import.sql"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.2",
+    "@modelcontextprotocol/server": "2.5.0",
+    "hono": "^4.13.26",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  }
+}

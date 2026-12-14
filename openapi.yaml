@@ -1,0 +1,927 @@
+openapi: 3.0.3
+info:
+  title: Chorn Planet People API
+  version: 1.0.0
+  description: |
+    REST API backed by Cloudflare D1 for the Chorn Planet population registry.
+    D1 is the source of truth. Records are versioned, mutations are logged in the
+    same transaction, and deletes are soft deletes.
+
+    All `/v1/*` endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
+    Responses are not cacheable.
+servers:
+  - url: http://127.0.0.1:8787
+    description: Local Wrangler development
+security:
+  - bearerAuth: []
+tags:
+  - name: Health
+  - name: People
+  - name: Sync
+components:
+  responses:
+    Error:
+      description: Error response.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    PeopleId:
+      name: people_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[a-z0-9]+(?:-[a-z0-9]+)+$"
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: |
+        Record version, for example `"3"` or `3`. Required for PATCH and DELETE
+        unless the `version` query parameter is supplied.
+      schema:
+        type: string
+    VersionQuery:
+      name: version
+      in: query
+      required: false
+      description: Record version when `If-Match` is not used.
+      schema:
+        type: integer
+        minimum: 1
+  schemas:
+    ThaiGender:
+      type: string
+      enum: [ผู้หญิง, ผู้ชาย, ภิกษุ, ภิกษุณี]
+    EnglishGender:
+      type: string
+      enum: [Female, Male]
+    Role:
+      type: string
+      nullable: true
+      enum: [warrior, monastic, lanna, thai-everyday-heroes, chorn-planet-heroes, null]
+    ThaiInfo:
+      type: object
+      additionalProperties: false
+      required: [nickname, firstname, gender, mean]
+      properties:
+        nickname:
+          type: string
+          minLength: 1
+          maxLength: 200
+        firstname:
+          type: string
+          minLength: 1
+          maxLength: 200
+        gender:
+          $ref: "#/components/schemas/ThaiGender"
+        mean:
+          type: string
+          nullable: true
+        personality:
+          type: string
+          nullable: true
+        motivation:
+          type: string
+          nullable: true
+    EnglishInfo:
+      type: object
+      additionalProperties: false
+      required: [nickname, firstname, gender, mean]
+      properties:
+        nickname:
+          type: string
+          minLength: 1
+          maxLength: 200
+        firstname:
+          type: string
+          minLength: 1
+          maxLength: 200
+        gender:
+          $ref: "#/components/schemas/EnglishGender"
+        mean:
+          type: string
+          nullable: true
+        personality:
+          type: string
+          nullable: true
+        motivation:
+          type: string
+          nullable: true
+    Person:
+      type: object
+      description: |
+        Canonical population row. Field order is preserved for export
+        compatibility. `age` is omitted when unknown. `gendercide` is immutable
+        after creation.
+      additionalProperties: false
+      required:
+        [id, people_id, gendercide, is_web, is_warrior, is_multiverse, role, is_style, is_drama, th_info, en_info]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+          readOnly: true
+        people_id:
+          type: string
+          readOnly: true
+        gendercide:
+          type: string
+          pattern: "^[mw]\\d{4,}$"
+          readOnly: true
+        age:
+          type: integer
+          minimum: 0
+          maximum: 150
+        is_web:
+          type: boolean
+        is_warrior:
+          type: boolean
+        is_multiverse:
+          type: boolean
+        role:
+          $ref: "#/components/schemas/Role"
+        is_style:
+          type: boolean
+        is_drama:
+          type: boolean
+        th_info:
+          $ref: "#/components/schemas/ThaiInfo"
+        en_info:
+          $ref: "#/components/schemas/EnglishInfo"
+    PersonInput:
+      type: object
+      additionalProperties: false
+      required:
+        [is_web, is_warrior, is_multiverse, role, is_style, is_drama, th_info, en_info]
+      properties:
+        people_id:
+          type: string
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)+$"
+          description: |
+            Optional on create. Generated from the English nickname and firstname
+            when omitted. The generated value must be a lowercase slug.
+        gendercide:
+          type: string
+          pattern: "^[mw]\\d{4,}$"
+          description: |
+            Optional on create. Must match the Thai gender prefix. When omitted,
+            the next number in the gender sequence is generated.
+        age:
+          type: integer
+          minimum: 0
+          maximum: 150
+        is_web:
+          type: boolean
+        is_warrior:
+          type: boolean
+        is_multiverse:
+          type: boolean
+        role:
+          $ref: "#/components/schemas/Role"
+        is_style:
+          type: boolean
+        is_drama:
+          type: boolean
+        th_info:
+          $ref: "#/components/schemas/ThaiInfo"
+        en_info:
+          $ref: "#/components/schemas/EnglishInfo"
+    PersonPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        age:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 150
+        is_web:
+          type: boolean
+        is_warrior:
+          type: boolean
+        is_multiverse:
+          type: boolean
+        role:
+          $ref: "#/components/schemas/Role"
+        is_style:
+          type: boolean
+        is_drama:
+          type: boolean
+        th_info:
+          type: object
+          additionalProperties: false
+          properties:
+            nickname:
+              type: string
+              minLength: 1
+              maxLength: 200
+            firstname:
+              type: string
+              minLength: 1
+              maxLength: 200
+            gender:
+              $ref: "#/components/schemas/ThaiGender"
+            mean:
+              type: string
+              nullable: true
+            personality:
+              type: string
+              nullable: true
+            motivation:
+              type: string
+              nullable: true
+        en_info:
+          type: object
+          additionalProperties: false
+          properties:
+            nickname:
+              type: string
+              minLength: 1
+              maxLength: 200
+            firstname:
+              type: string
+              minLength: 1
+              maxLength: 200
+            gender:
+              $ref: "#/components/schemas/EnglishGender"
+            mean:
+              type: string
+              nullable: true
+            personality:
+              type: string
+              nullable: true
+            motivation:
+              type: string
+              nullable: true
+    PersonMeta:
+      type: object
+      required: [version, created_at, updated_at, deleted_at]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+        change_id:
+          type: integer
+          description: Present in change-feed and sync responses.
+        change_type:
+          type: string
+          enum: [create, update, delete]
+    PersonRecord:
+      type: object
+      required: [person, meta]
+      properties:
+        person:
+          $ref: "#/components/schemas/Person"
+        meta:
+          $ref: "#/components/schemas/PersonMeta"
+    Pagination:
+      type: object
+      required: [page, limit, total, total_pages]
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+        total_pages:
+          type: integer
+          minimum: 0
+    Cursor:
+      type: object
+      required: [since, next, latest, has_more]
+      properties:
+        since:
+          type: integer
+          minimum: 0
+        next:
+          type: integer
+          minimum: 0
+        latest:
+          type: integer
+          minimum: 0
+        has_more:
+          type: boolean
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              enum:
+                - UNAUTHORIZED
+                - AUTH_NOT_CONFIGURED
+                - NOT_FOUND
+                - VALIDATION_ERROR
+                - INVALID_JSON
+                - UNSUPPORTED_MEDIA_TYPE
+                - PAYLOAD_TOO_LARGE
+                - INVALID_VERSION
+                - PRECONDITION_REQUIRED
+                - VERSION_CONFLICT
+                - DUPLICATE_PEOPLE_ID
+                - DUPLICATE_GENDERCIDE
+                - DUPLICATE_NAME
+                - DUPLICATE_OPERATION
+                - INVALID_PROJECT
+                - INVALID_PEOPLE_ID
+                - INTERNAL_ERROR
+            message:
+              type: string
+            details:
+              description: Optional structured validation or conflict context.
+            request_id:
+              type: string
+    SyncChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [operation_id, action, person]
+          properties:
+            operation_id:
+              type: string
+              minLength: 8
+              maxLength: 100
+              pattern: "^[A-Za-z0-9._:-]+$"
+            action:
+              type: string
+              enum: [upsert]
+            version:
+              type: integer
+              minimum: 1
+              description: Required when the people_id already exists.
+            person:
+              $ref: "#/components/schemas/PersonInput"
+        - type: object
+          additionalProperties: false
+          required: [operation_id, action, people_id, version]
+          properties:
+            operation_id:
+              type: string
+              minLength: 8
+              maxLength: 100
+              pattern: "^[A-Za-z0-9._:-]+$"
+            action:
+              type: string
+              enum: [delete]
+            people_id:
+              type: string
+            version:
+              type: integer
+              minimum: 1
+    SyncResult:
+      type: object
+      required:
+        [operation_id, action, status, people_id, version, change_id, replayed]
+      properties:
+        operation_id:
+          type: string
+        action:
+          type: string
+          enum: [upsert, delete]
+        status:
+          type: string
+          enum: [applied, conflict, not_found, validation_error]
+        people_id:
+          type: string
+          nullable: true
+        version:
+          type: integer
+          nullable: true
+        change_id:
+          type: integer
+          nullable: true
+        error_code:
+          type: string
+        message:
+          type: string
+        replayed:
+          type: boolean
+          description: True when the outcome was already recorded for this operation ID.
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness check
+      security: []
+      responses:
+        "200":
+          description: Worker and D1 are reachable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                  timestamp:
+                    type: string
+                    format: date-time
+        "503":
+          description: D1 is unavailable.
+  /v1/people:
+    get:
+      tags: [People]
+      summary: List people
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: project
+          in: query
+          description: Project flag or role value.
+          schema:
+            type: string
+            enum:
+              [web, warrior, multiverse, style, drama, monastic, lanna, thai-everyday-heroes, chorn-planet-heroes]
+        - name: role
+          in: query
+          schema:
+            $ref: "#/components/schemas/Role"
+        - name: gender
+          in: query
+          schema:
+            type: string
+            enum: [male, female]
+        - name: include_deleted
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: is_web
+          in: query
+          schema:
+            type: boolean
+        - name: is_warrior
+          in: query
+          schema:
+            type: boolean
+        - name: is_multiverse
+          in: query
+          schema:
+            type: boolean
+        - name: is_style
+          in: query
+          schema:
+            type: boolean
+        - name: is_drama
+          in: query
+          schema:
+            type: boolean
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [id, people_id, updated_at, created_at, nickname]
+            default: id
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+      responses:
+        "200":
+          description: Paginated people.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PersonRecord"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [People]
+      summary: Create a person
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PersonInput"
+      responses:
+        "201":
+          description: Created person.
+          headers:
+            ETag:
+              schema:
+                type: string
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PersonRecord"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+  /v1/people/search:
+    get:
+      tags: [People]
+      summary: Search Thai and English names
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: lang
+          in: query
+          schema:
+            type: string
+            enum: [th, en, all]
+            default: all
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: include_deleted
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Matching people.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination, query]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PersonRecord"
+                  pagination:
+                    $ref: "#/components/schemas/Pagination"
+                  query:
+                    type: object
+                    properties:
+                      q:
+                        type: string
+                      lang:
+                        type: string
+                        enum: [th, en, all]
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+  /v1/people/statistics:
+    get:
+      tags: [People]
+      summary: Population statistics
+      responses:
+        "200":
+          description: Aggregate counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+                      active:
+                        type: integer
+                      deleted:
+                        type: integer
+                      by_gender:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            gender:
+                              type: string
+                              nullable: true
+                            count:
+                              type: integer
+                      by_role:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            role:
+                              type: string
+                              nullable: true
+                            count:
+                              type: integer
+                      by_project:
+                        type: object
+                        properties:
+                          web:
+                            type: integer
+                          warrior:
+                            type: integer
+                          multiverse:
+                            type: integer
+                          style:
+                            type: integer
+                          drama:
+                            type: integer
+                      age:
+                        type: object
+                        properties:
+                          min:
+                            type: integer
+                            nullable: true
+                          max:
+                            type: integer
+                            nullable: true
+                          average:
+                            type: number
+                            nullable: true
+                          known:
+                            type: integer
+                      latest_change_id:
+                        type: integer
+        "401":
+          $ref: "#/components/responses/Error"
+  /v1/people/export:
+    get:
+      tags: [People]
+      summary: Export active population JSON
+      description: |
+        Returns the active population in the legacy `population.json` format,
+        ordered by `id`, with two-space indentation and a trailing newline.
+      responses:
+        "200":
+          description: population.json-compatible attachment.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Person"
+        "401":
+          $ref: "#/components/responses/Error"
+  /v1/people/changes:
+    get:
+      tags: [Sync]
+      summary: Pull changes since a cursor
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+      responses:
+        "200":
+          description: Latest change per person after the cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PersonRecord"
+                  cursor:
+                    $ref: "#/components/schemas/Cursor"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+  /v1/people/sync:
+    post:
+      tags: [Sync]
+      summary: Push changes and pull server changes
+      description: |
+        Applies each operation in order. `operation_id` is idempotent per
+        operation. Successful mutations and their change-log rows commit
+        atomically. Pulled changes start at `cursor`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                cursor:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 100
+                changes:
+                  type: array
+                  maxItems: 50
+                  items:
+                    $ref: "#/components/schemas/SyncChange"
+      responses:
+        "200":
+          description: Per-change results and server changes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results, changes, cursor]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SyncResult"
+                  changes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PersonRecord"
+                  cursor:
+                    $ref: "#/components/schemas/Cursor"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+  /v1/people/{people_id}:
+    parameters:
+      - $ref: "#/components/parameters/PeopleId"
+    get:
+      tags: [People]
+      summary: Get a person
+      parameters:
+        - name: include_deleted
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Person and metadata.
+          headers:
+            ETag:
+              schema:
+                type: string
+            X-Record-Version:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PersonRecord"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [People]
+      summary: Update a person
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/VersionQuery"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PersonPatch"
+      responses:
+        "200":
+          description: Updated person.
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PersonRecord"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "428":
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [People]
+      summary: Soft delete a person
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/VersionQuery"
+      responses:
+        "200":
+          description: Deleted person metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/PersonRecord"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "428":
+          $ref: "#/components/responses/Error"
