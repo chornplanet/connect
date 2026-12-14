@@ -6,8 +6,8 @@ export const booleanQuerySchema = z
   .transform((value) => value === "true")
   .optional();
 
-const pageSchema = z.coerce.number().int().min(1).default(1);
-const limitSchema = z.coerce.number().int().min(1).max(100).default(20);
+export const pageSchema = z.coerce.number().int().min(1).default(1);
+export const limitSchema = z.coerce.number().int().min(1).max(100).default(20);
 
 export const listQuerySchema = z
   .object({

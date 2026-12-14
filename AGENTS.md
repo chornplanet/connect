@@ -14,6 +14,7 @@
 - Use `pnpm dev` for local HTTP checks. Put the local `API_TOKEN` in the ignored `.dev.vars` file. Keep real tokens out of Git, command arguments, and logs. Review registry fixtures before publishing them to the public repository.
 - D1 is the only people registry. Write through REST or MCP to preserve record versions and the change log. Do not add a checked-in registry or JSON import path.
 - Keep roles extensible: validate the slug format without enumerating role values.
+- Songs reference `population.people_id`. Create and change songs through REST or MCP so D1 records each version in `song_change_log`.
 
 ## Production
 

@@ -5,6 +5,7 @@ import app from "../src/index";
 import { authorizationServer } from "../src/mcp/auth";
 import peopleSeed from "./fixtures/people.seed.json";
 import { api, personPayload } from "./helpers";
+import { songPayload } from "./song-helpers";
 
 const origin = "https://api.test";
 const resource = `${origin}/mcp`;
@@ -267,14 +268,14 @@ describe("People MCP", () => {
     expect(await denied.json()).toMatchObject({ error: "invalid_grant" });
   });
 
-  it("negotiates legacy Streamable HTTP and discovers all nine tools", async () => {
+  it("negotiates legacy Streamable HTTP and discovers People and Songs tools", async () => {
     const initialize = await rpc("initialize", {
       protocolVersion: "2025-11-25", capabilities: {}, clientInfo,
     }, writer);
     expect(initialize.headers.get("MCP-Session-Id")).toBeNull();
     expect((await responseBody(initialize)).result).toMatchObject({
       protocolVersion: "2025-11-25",
-      serverInfo: { name: "chorn-planet-people" },
+      serverInfo: { name: "chorn-planet-connect" },
       capabilities: { tools: {} },
     });
     const notification = await rpc("notifications/initialized", {}, writer);
@@ -283,9 +284,10 @@ describe("People MCP", () => {
 
     const { result } = await responseBody(await rpc("tools/list", {}, writer));
     expect(result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
-      "assign_person_to_project", "check_duplicate_person", "create_person",
-      "get_available_people", "get_person", "get_population_statistics",
-      "list_people", "search_people", "update_person",
+      "assign_person_to_project", "check_duplicate_person", "check_duplicate_song", "create_person",
+      "create_song", "delete_song", "get_available_people", "get_person", "get_population_statistics",
+      "get_song", "get_song_statistics", "list_people", "list_songs", "restore_song", "search_people",
+      "search_songs", "update_person", "update_song",
     ]);
     expect(result.tools).toContainEqual(expect.objectContaining({
       name: "update_person",
@@ -300,7 +302,7 @@ describe("People MCP", () => {
     const discovery = await responseBody(await rpc("server/discover", {}, writer, true));
     expect(discovery.result).toBeDefined();
     const list = await responseBody(await rpc("tools/list", {}, writer, true));
-    expect(list.result.tools).toHaveLength(9);
+    expect(list.result.tools).toHaveLength(18);
     const result = await responseBody(await rpc("tools/call", {
       name: "get_population_statistics", arguments: {},
     }, reader, true));
@@ -375,7 +377,7 @@ describe("People MCP", () => {
 
   it("keeps read-only calls separate from writes", async () => {
     const catalog = await responseBody(await rpc("tools/list", {}, dot));
-    expect(catalog.result.tools).toHaveLength(6);
+    expect(catalog.result.tools).toHaveLength(11);
     expect(catalog.result.tools.every((tool: { annotations: { readOnlyHint: boolean } }) =>
       tool.annotations.readOnlyHint)).toBe(true);
     const person = personPayload("Denied", { people_id: "denied-person" });
@@ -385,6 +387,10 @@ describe("People MCP", () => {
       ["create_person", { person }],
       ["update_person", { people_id: peopleId, version: current.meta.version, patch: { age: 99 } }],
       ["assign_person_to_project", { people_id: peopleId, version: current.meta.version, project: "drama" }],
+      ["create_song", { song: songPayload("denied-song") }],
+      ["update_song", { song_id: "denied-song", version: 1, patch: { theme: null } }],
+      ["delete_song", { song_id: "denied-song", version: 1 }],
+      ["restore_song", { song_id: "denied-song", version: 1 }],
     ] as const;
     for (const [name, args] of cases) {
       const dotResult = await call(name, args, dot);
@@ -399,6 +405,31 @@ describe("People MCP", () => {
     expect((await changesFor("denied-person")).results).toEqual([]);
     expect((await call("get_person", { people_id: peopleId }, reader)).result.structuredContent.data).toEqual(current);
     expect((await changesFor(peopleId)).results).toEqual([{ operation: "create", version: 1 }]);
+  });
+
+  it("creates, queries and versions songs using both MCP and REST", async () => {
+    const song = songPayload("mcp-test-song", { song_name: "เสียงแห่งความหวัง" });
+    const song_id = song.song_id;
+    const duplicate = { song_id, people_id: song.people_id, song_name: song.song_name };
+    expect((await call("check_duplicate_song", duplicate, reader)).result.structuredContent.duplicate).toBe(false);
+    const created = (await call("create_song", { song })).result.structuredContent.data;
+    expect(created).toMatchObject({ song, meta: { id: expect.any(Number), version: 1 } });
+    expect(await (await api(`/v1/songs/${song_id}`)).json()).toEqual({ data: created });
+    expect((await call("get_song", { song_id }, dot)).result.structuredContent.data).toEqual(created);
+    expect((await call("check_duplicate_song", duplicate, dot)).result.structuredContent.duplicate).toBe(true);
+    expect((await call("list_songs", { genre: "Thai Pop", min_duration: 60, max_duration: 60 }, dot))
+      .result.structuredContent.data).toContainEqual(created);
+    expect((await call("search_songs", { q: "ความหวัง" }, dot)).result.structuredContent.data).toContainEqual(created);
+    const updated = await call("update_song", { song_id, version: 1, patch: { duration_seconds: 80 } });
+    expect(updated.result.structuredContent.data).toMatchObject({ song: { duration_seconds: 80 }, meta: { version: 2 } });
+    expect((await call("delete_song", { song_id, version: 1 })).result.structuredContent.error)
+      .toMatchObject({ code: "VERSION_CONFLICT", details: { current_version: 2 } });
+    expect((await call("delete_song", { song_id, version: 2 })).result.structuredContent.data.meta.deleted_at).not.toBeNull();
+    expect((await call("restore_song", { song_id, version: 3 })).result.structuredContent.data.meta)
+      .toMatchObject({ version: 4, deleted_at: null });
+    const statistics = (await call("get_song_statistics", {}, reader)).result.structuredContent;
+    expect(statistics.data).toMatchObject({ active: 1, deleted: 0, version_entries: 3 });
+    expect(await (await api("/v1/songs/statistics")).json()).toEqual(statistics);
   });
 
   it("bounds work before dispatching any tool in a request", async () => {

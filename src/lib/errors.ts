@@ -55,7 +55,7 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
-function errorText(error: unknown): string {
+export function errorText(error: unknown): string {
   if (error instanceof Error) {
     const cause = error.cause;
     return cause instanceof Error ? `${error.message} ${cause.message}` : error.message;

@@ -7,7 +7,7 @@ import {
   READ_SCOPE, REGISTER_PATH, RESOURCE_METADATA_PATH, resourceUrl, SERVER_METADATA_PATH, TOKEN_PATH,
 } from "./auth";
 import { githubAuthorization } from "./github";
-import { peopleMcpServer } from "./tools";
+import { connectMcpServer } from "./tools";
 
 export const mcpRoutes = new Hono<AppContext>();
 
@@ -106,7 +106,7 @@ mcpRoutes.all("/mcp", async (c) => {
 
   const requestId = c.get("requestId");
   const handler = createMcpHandler(
-    ({ era }) => peopleMcpServer(c.env.DB, credentials, era, requestId),
+    ({ era }) => connectMcpServer(c.env.DB, credentials, era, requestId),
     {
       maxRequestBodySize: MAX_BODY_BYTES,
       logger: { warn: () => console.warn("MCP transport warning.", { request_id: requestId }) },

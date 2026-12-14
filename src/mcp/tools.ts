@@ -12,6 +12,14 @@ import {
 } from "../schemas/people.schema";
 import { listQuerySchema, searchQuerySchema } from "../schemas/query.schema";
 import {
+  duplicateSongSchema,
+  patchSongSchema,
+  songIdSchema,
+  songInputSchema,
+  songListSchema,
+  songSearchSchema,
+} from "../schemas/song.schema";
+import {
   checkDuplicatePerson,
   createPerson,
   getPerson,
@@ -21,6 +29,7 @@ import {
   searchPeople,
   updatePerson,
 } from "../services/people.service";
+import { changeSong, checkDuplicateSong, createSong, getSong, getSongStatistics, listSongs, searchSongs } from "../services/song.service";
 import { READ_SCOPE, WRITE_SCOPE } from "./auth";
 
 const projectSchema = z.enum(Object.keys(PROJECT_FLAGS) as (keyof typeof PROJECT_FLAGS)[]);
@@ -46,6 +55,16 @@ const searchInput = searchQuerySchema.extend({
   ({ q }) => new TextEncoder().encode(escapeLike(q)).byteLength <= 48,
   { path: ["q"], message: "Use a shorter search term (maximum 48 UTF-8 bytes after escaping)." },
 );
+const songListInput = songListSchema.safeExtend({
+  ...pagination,
+  min_duration: z.number().int().positive().optional(),
+  max_duration: z.number().int().positive().optional(),
+});
+const songSearchInput = songSearchSchema.extend(pagination).refine(
+  ({ q }) => new TextEncoder().encode(escapeLike(q)).byteLength <= 48,
+  { path: ["q"], message: "Use a shorter search term (maximum 48 UTF-8 bytes after escaping)." },
+);
+const songVersion = z.strictObject({ song_id: songIdSchema, version });
 const duplicateInput = z.strictObject({
   people_id: peopleIdSchema.optional(),
   gendercide: gendercideSchema.optional(),
@@ -58,14 +77,14 @@ function toolResult(data: object, isError = false): CallToolResult {
   return { structuredContent: { ...data }, content: [{ type: "text", text }], isError };
 }
 
-export function peopleMcpServer(
+export function connectMcpServer(
   db: D1Database,
   credentials: { kind: "dot" } | { kind: "oauth"; auth: AuthInfo },
   era: "legacy" | "modern",
   requestId: string,
 ) {
-  const server = new McpServer({ name: "chorn-planet-people", version: "1.0.0" }, {
-    instructions: "Read current population data from D1. Before updating or assigning a person, fetch the record and use its meta.version. On VERSION_CONFLICT, fetch it again and review the change before retrying.",
+  const server = new McpServer({ name: "chorn-planet-connect", version: "1.0.0" }, {
+    instructions: "Read People and Songs from D1. Before a versioned write, fetch the record and use its meta.version. On VERSION_CONFLICT, fetch it again and review the change before retrying.",
   });
 
   function register<Input>(
@@ -111,7 +130,7 @@ export function peopleMcpServer(
         if (isApiError(error) && error.status < 500) {
           return toolResult(errorPayload(error.code, error.message, requestId, error.details), true);
         }
-        console.error("People MCP tool failed.", { tool: name, request_id: requestId });
+        console.error("Connect MCP tool failed.", { tool: name, request_id: requestId });
         return toolResult(errorPayload("INTERNAL_ERROR", "The request could not be completed.", requestId), true);
       }
     });
@@ -155,6 +174,29 @@ export function peopleMcpServer(
   }), async (input) => ({
     data: (await updatePerson(db, input.people_id, { [PROJECT_FLAGS[input.project]]: true }, input.version)).record,
   }), true);
+
+  register("get_song", "Get a song and its current record version.", z.strictObject({
+    song_id: songIdSchema,
+    include_deleted: optionalFlag,
+  }), async ({ song_id, include_deleted }) => ({ data: await getSong(db, song_id, include_deleted) }));
+  register("search_songs", "Search song names, song IDs, and artist IDs or names.", songSearchInput,
+    (query) => searchSongs(db, query));
+  register("list_songs", "List songs with artist, category, duration, and status filters.", songListInput,
+    (query) => listSongs(db, query));
+  register("check_duplicate_song", "Check song ID and active artist/name conflicts without reserving them.",
+    duplicateSongSchema, (input) => checkDuplicateSong(db, input));
+  register("get_song_statistics", "Count songs, active artists, version entries, categories, and duration.",
+    z.strictObject({}), async () => ({ data: await getSongStatistics(db) }));
+  register("create_song", "Create a song for an active artist. D1 assigns its numeric ID.",
+    z.strictObject({ song: songInputSchema }), async ({ song }) => ({ data: await createSong(db, song) }), true);
+  register("update_song", "Update a song using its current version.", songVersion.extend({ patch: patchSongSchema }),
+    async ({ song_id, version, patch }) => ({
+      data: await changeSong(db, song_id, version, { operation: "update", patch }),
+    }), true);
+  register("delete_song", "Soft-delete a song using its current version.", songVersion,
+    async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "delete" }) }), true);
+  register("restore_song", "Restore a deleted song using its current version.", songVersion,
+    async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "restore" }) }), true);
 
   return server;
 }
