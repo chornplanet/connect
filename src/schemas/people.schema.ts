@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   ENGLISH_GENDERS,
-  ROLES,
   THAI_GENDERS,
   THAI_TO_ENGLISH_GENDER,
   GENDER_PREFIX,
@@ -23,7 +22,13 @@ export const ageSchema = z.number().int().min(0).max(150);
 
 export const thaiGenderSchema = z.enum(THAI_GENDERS);
 export const englishGenderSchema = z.enum(ENGLISH_GENDERS);
-export const roleSchema = z.enum(ROLES).nullable();
+export const roleValueSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "role must be lowercase kebab-case");
+export const roleSchema = roleValueSchema.nullable();
 
 export const thaiInfoSchema = z
   .object({

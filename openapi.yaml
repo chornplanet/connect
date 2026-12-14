@@ -65,7 +65,10 @@ components:
     Role:
       type: string
       nullable: true
-      enum: [warrior, monastic, lanna, thai-everyday-heroes, chorn-planet-heroes, null]
+      minLength: 1
+      maxLength: 100
+      pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+      description: Lowercase kebab-case role, or null for no role. Surrounding whitespace is trimmed on input.
     ThaiInfo:
       type: object
       additionalProperties: false
@@ -467,15 +470,22 @@ paths:
             default: 20
         - name: project
           in: query
-          description: Project flag or role value.
+          description: >
+            Project flags (web, warrior, multiverse, style, drama) take precedence.
+            Other valid values are matched as exact role slugs. Values are trimmed and lowercased.
           schema:
             type: string
-            enum:
-              [web, warrior, multiverse, style, drama, monastic, lanna, thai-everyday-heroes, chorn-planet-heroes]
+            minLength: 1
+            maxLength: 100
+            pattern: '^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$'
         - name: role
           in: query
+          description: Exact role slug. Omit to include all roles.
           schema:
-            $ref: "#/components/schemas/Role"
+            type: string
+            minLength: 1
+            maxLength: 100
+            pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
         - name: gender
           in: query
           schema:
@@ -671,6 +681,7 @@ paths:
                               type: integer
                       by_role:
                         type: array
+                        description: Counts for each role present in active records, including null when present.
                         items:
                           type: object
                           properties:

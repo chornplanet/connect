@@ -1,6 +1,5 @@
 import { englishInfoSchema, thaiInfoSchema } from "../schemas/people.schema";
 import {
-  ROLES,
   type AnyInfoInput,
   type ChangeType,
   type EnglishInfo,
@@ -8,7 +7,6 @@ import {
   type PersonMeta,
   type PersonRecord,
   type PopulationRow,
-  type Role,
   type ThaiInfo,
 } from "../types/people";
 
@@ -56,14 +54,6 @@ function parseStoredInfo(value: unknown, locale: "th" | "en"): AnyInfo {
   return normalizeInfo(result.data as AnyInfoInput);
 }
 
-function parseRole(value: unknown): Role | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "string" && (ROLES as readonly string[]).includes(value)) {
-    return value as Role;
-  }
-  throw new Error("Stored role is not supported.");
-}
-
 function parseChangeType(value: unknown): ChangeType | undefined {
   if (value === "create" || value === "update" || value === "delete") return value;
   return undefined;
@@ -92,7 +82,7 @@ export function rowToPerson(row: PopulationRow): Person {
     is_web: Boolean(row.is_web),
     is_warrior: Boolean(row.is_warrior),
     is_multiverse: Boolean(row.is_multiverse),
-    role: parseRole(row.role),
+    role: row.role ?? null,
     is_style: Boolean(row.is_style),
     is_drama: Boolean(row.is_drama),
     th_info: parseStoredInfo(row.th_info, "th") as ThaiInfo,

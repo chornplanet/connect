@@ -89,6 +89,46 @@ describe("people CRUD", () => {
     expect(body.error?.details).toEqual({ current_version: 2 });
   });
 
+  it("creates, updates, searches, and clears an extensible role", async () => {
+    const created = await createPerson("DynamicRole", { role: "singer" });
+    expect(created.response.status).toBe(201);
+    const person = created.body.data.person;
+    expect(person.role).toBe("singer");
+    const path = `/v1/people/${person.people_id}`;
+    const patchRole = (role: string | null, version: number) => api(path, {
+      method: "PATCH",
+      headers: { "If-Match": `"${version}"` },
+      body: JSON.stringify({ role }),
+    });
+
+    expect((await patchRole("Singer", 1)).status).toBe(400);
+    const unchanged = await (await api(path)).json<ApiPersonResponse>();
+    expect(unchanged.data).toEqual(created.body.data);
+
+    const updated = await patchRole("backup-musician", 1);
+    expect(updated.status).toBe(200);
+    expect((await updated.json<ApiPersonResponse>()).data.person).toEqual({
+      ...person, role: "backup-musician",
+    });
+    const search = await api("/v1/people/search?q=TestDynamicRole&lang=en");
+    expect(search.status).toBe(200);
+    expect((await search.json<{ data: ApiPersonResponse["data"][] }>()).data.map((record) => record.person))
+      .toEqual([{ ...person, role: "backup-musician" }]);
+
+    const cleared = await patchRole(null, 2);
+    expect(cleared.status).toBe(200);
+    expect((await cleared.json<ApiPersonResponse>()).data.person).toEqual({ ...person, role: null });
+  });
+
+  it.each(["Singer", "backup dancer", "backup_dancer", "-singer", "singer-", "", "a".repeat(101)])(
+    "rejects invalid role %j on create",
+    async (role) => {
+      const { response, body } = await createPerson("InvalidRole", { role });
+      expect(response.status).toBe(400);
+      expect(body.error?.code).toBe("VALIDATION_ERROR");
+    },
+  );
+
   it("accepts the version query parameter and rejects missing preconditions", async () => {
     const created = await createPerson("VersionQuery");
     const peopleId = created.body.data.person.people_id;

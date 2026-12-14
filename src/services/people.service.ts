@@ -16,10 +16,14 @@ import {
   serializeInfo,
   toPersonObject,
 } from "../lib/person";
-import { personInputSchema, type PersonInput, type PersonPatch } from "../schemas/people.schema";
+import {
+  personInputSchema,
+  roleValueSchema,
+  type PersonInput,
+  type PersonPatch,
+} from "../schemas/people.schema";
 import {
   GENDER_PREFIX,
-  ROLES,
   type CursorMeta,
   type EnglishInfo,
   type EnglishInfoInput,
@@ -27,7 +31,6 @@ import {
   type Person,
   type PersonRecord,
   type PopulationRow,
-  type Role,
   type ThaiInfo,
   type ThaiInfoInput,
 } from "../types/people";
@@ -636,13 +639,13 @@ export async function listPeople(
   if (query.project) {
     if (isProject(query.project)) {
       conditions.push(`${PROJECT_FLAGS[query.project]} = 1`);
-    } else if ((ROLES as readonly string[]).includes(query.project)) {
-      conditions.push("role = ?");
-      bindings.push(query.project);
     } else {
-      throw new ApiError(400, "INVALID_PROJECT", "Unknown project filter.", {
-        allowed: [...Object.keys(PROJECT_FLAGS), ...ROLES],
-      });
+      const role = roleValueSchema.safeParse(query.project);
+      if (!role.success) {
+        throw new ApiError(400, "INVALID_PROJECT", "Project must be a project flag or a lowercase role slug.");
+      }
+      conditions.push("role = ?");
+      bindings.push(role.data);
     }
   }
 
@@ -765,7 +768,7 @@ export interface Statistics {
   active: number;
   deleted: number;
   by_gender: Array<{ gender: string | null; count: number }>;
-  by_role: Array<{ role: Role | null; count: number }>;
+  by_role: Array<{ role: string | null; count: number }>;
   by_project: {
     web: number;
     warrior: number;
@@ -850,7 +853,7 @@ export async function getStatistics(db: D1Database): Promise<Statistics> {
       count: Number(row.count),
     })),
     by_role: roleRows.map((row) => ({
-      role: row.role === null ? null : (row.role as Role),
+      role: row.role,
       count: Number(row.count),
     })),
     by_project: {

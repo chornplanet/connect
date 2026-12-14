@@ -4,15 +4,6 @@ export type ThaiGender = (typeof THAI_GENDERS)[number];
 export const ENGLISH_GENDERS = ["Female", "Male"] as const;
 export type EnglishGender = (typeof ENGLISH_GENDERS)[number];
 
-export const ROLES = [
-  "warrior",
-  "monastic",
-  "lanna",
-  "thai-everyday-heroes",
-  "chorn-planet-heroes",
-] as const;
-export type Role = (typeof ROLES)[number];
-
 export const THAI_TO_ENGLISH_GENDER: Record<ThaiGender, EnglishGender> = {
   "ผู้ชาย": "Male",
   "ภิกษุ": "Male",
@@ -73,7 +64,7 @@ export interface Person {
   is_web: boolean;
   is_warrior: boolean;
   is_multiverse: boolean;
-  role: Role | null;
+  role: string | null;
   is_style: boolean;
   is_drama: boolean;
   th_info: ThaiInfo;

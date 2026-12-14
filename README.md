@@ -68,7 +68,7 @@ cached People records.
 | `list_people` | Read | Paginated list using the REST filters, with JSON booleans for flags. |
 | `check_duplicate_person` | Read | Checks a proposed new record using both localized name pairs, optional `people_id`, and optional `gendercide`. Reports the first conflict; it does not reserve identifiers. |
 | `get_available_people` | Read | Lists active people whose flag for the selected project is false. A person can be assigned to other projects. |
-| `get_population_statistics` | Read | Current counts and age statistics. |
+| `get_population_statistics` | Read | Current counts, including every role present in active records, and age statistics. |
 | `create_person` | Write | Accepts `{ person }` in the existing create format. D1 generates the numeric `id`. |
 | `update_person` | Write | Accepts `{ people_id, version, patch }` using the existing patch format. |
 | `assign_person_to_project` | Write | Accepts `{ people_id, project, version }`. Sets the selected `web`, `warrior`, `multiverse`, `style`, or `drama` flag. Other flags and `role` stay as stored. |
@@ -137,12 +137,17 @@ REST and MCP use the same canonical people record fields.
 | `gendercide` | Globally unique legacy `w####`/`m####` value. Generated from the next sequence number when omitted. Immutable. |
 | `age` | Optional non-negative integer. Omitted from responses when unknown. |
 | `is_web`, `is_warrior`, `is_multiverse`, `is_style`, `is_drama` | Boolean project flags. |
-| `role` | One of `warrior`, `monastic`, `lanna`, `thai-everyday-heroes`, `chorn-planet-heroes`, or `null`. |
+| `role` | Lowercase kebab-case slug, 1–100 characters, or `null`. Examples: `singer`, `musician`, `actor`, `backup-vocalist`. |
 | `th_info`, `en_info` | Localized objects: `nickname`, `firstname`, `gender`, `mean`, optional `personality`, optional `motivation`. |
 
 Gender pairs must agree: `ผู้หญิง` → `Female`, `ผู้ชาย`/`ภิกษุ` → `Male`,
 and `ภิกษุณี` → `Female`. A supplied `gendercide` must start with `w` for female
 values and `m` for male values.
+
+REST and MCP trim surrounding whitespace from roles and accept lowercase ASCII
+letters and digits separated by single hyphens. Assign a new role by creating or
+updating a person. D1 stores the value directly; new roles require no code
+change, migration, or redeployment. Set `role` to `null` to clear it.
 
 Duplicate detection uses separate keys for active Thai and English full names
 (`nickname + firstname`). The keys use NFC normalization, Unicode 17.0 full
@@ -194,7 +199,7 @@ Database errors and secrets are never exposed. Every response includes
 | `GET` | `/v1/people` | Paginated list with project, role, gender, flag, sort, and deleted filters. |
 | `POST` | `/v1/people` | Create a person. |
 | `GET` | `/v1/people/search` | Thai/English name search. |
-| `GET` | `/v1/people/statistics` | Active and total counts. |
+| `GET` | `/v1/people/statistics` | Active and total counts, with `by_role` computed from active records (including `null` when present). |
 | `GET` | `/v1/people/changes` | Pull changes after a cursor. |
 | `POST` | `/v1/people/sync` | Apply idempotent changes and pull server changes. |
 | `GET` | `/v1/people/{people_id}` | Single person. |
@@ -216,8 +221,13 @@ curl -H "Authorization: Bearer $API_TOKEN" \
   "http://127.0.0.1:8787/v1/people/search?q=%E0%B9%81%E0%B8%81%E0%B9%89%E0%B8%A7&lang=th"
 ```
 
-`project` accepts `web`, `warrior`, `multiverse`, `style`, `drama`, or a role
-value. `gender` accepts `male` or `female` (`Male`/`Female` are also accepted).
+Use `?role=singer` in REST or `{ "role": "singer" }` in `list_people` for an
+exact role match. `project` first matches the flags `web`, `warrior`,
+`multiverse`, `style`, and `drama`; otherwise it matches a role after trimming
+and lowercasing the input. Valid slugs with no matches return an empty list.
+Use `role=warrior` to match the role rather than the `warrior` project flag.
+Search matches Thai and English names and returns the stored role.
+`gender` accepts `male` or `female` (`Male`/`Female` are also accepted).
 
 ### Create
 
