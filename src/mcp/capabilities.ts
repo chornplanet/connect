@@ -35,6 +35,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         patch: z.toJSONSchema(dramaTrailerPatch, { io: "input" }),
         data_path: "D1 derives th, en, story, image, and video paths from the trailer year plus 543 and its immutable ID. Omit data_path and is_cdn_data in writes.",
         is_cdn_data: "True after Connect verifies both active language documents and all three derived R2 objects. It does not check the referenced media files.",
+        asset_readiness: "is_asset_image and is_asset_video are read-only. Refresh them through the authenticated trailer asset-readiness REST endpoint.",
         examples: [
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },

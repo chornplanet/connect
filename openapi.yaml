@@ -381,11 +381,13 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [id, data_path, is_cdn_data, is_youtube, is_tiktok, is_web]
+            - required: [id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_youtube, is_tiktok, is_web]
           properties:
             <<: *dramaTrailerFields
             id: { type: integer, minimum: 1, readOnly: true }
             is_cdn_data: { type: boolean, readOnly: true, description: "Connect has verified both active languages and three derived R2 objects. Does not indicate actual media availability." }
+            is_asset_image: { type: boolean, readOnly: true, description: All image manifest sources were verified in the asset bucket. }
+            is_asset_video: { type: boolean, readOnly: true, description: All video manifest sources were verified in the asset bucket. }
             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
             data_path:
               type: object
@@ -2058,6 +2060,39 @@ paths:
   /api/drama/trailers/check-duplicate: *dramaCheckDuplicate
   /api/drama/trailers/{drama_trailer_id}: *dramaItem
   /api/drama/trailers/{drama_trailer_id}/restore: *dramaRestore
+  /v1/drama/trailers/{drama_trailer_id}/asset-readiness:
+    parameters:
+      - $ref: "#/components/parameters/DramaTrailerId"
+    post:
+      tags: [Drama Trailers]
+      summary: Refresh stored asset readiness from the data and asset buckets
+      responses:
+        "200":
+          description: Independent verification of the image and video manifests and their referenced assets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [drama_trailer_id, is_asset_image, is_asset_video, image, video]
+                    properties:
+                      drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                      is_asset_image: { type: boolean }
+                      is_asset_video: { type: boolean }
+                      image: &dramaAssetCheck
+                        type: object
+                        required: [status, missing]
+                        properties:
+                          status: { type: string, enum: [ready, manifest_missing, manifest_invalid, assets_missing] }
+                          missing: { type: array, items: { type: string } }
+                      video: *dramaAssetCheck
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/drama/contents:
     get:
       tags: [Drama Contents]
@@ -2357,6 +2392,73 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
+  /v1/drama/overview:
+    post:
+      tags: [Drama Pages]
+      summary: Regenerate the Drama overview in R2
+      description: >-
+        Replaces drama/overview.json in R2_DATA_BUCKET with a snapshot of drama_trailers.
+        Non-deleted trailers define the years, ordered newest first using the Buddhist year (Gregorian year + 543).
+        Each year includes only non-deleted trailers with is_cdn_data, is_asset_image, and is_asset_video all true,
+        ordered by ascending registry ID. Years with no qualifying trailers have an empty active_trailers array.
+      responses:
+        "200":
+          description: The generated document and metadata from the successful R2 write.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [document, meta]
+                    properties:
+                      document:
+                        type: object
+                        required: [id, data_path, years]
+                        properties:
+                          id: { type: string, enum: [the-world-of-drama] }
+                          data_path: &dramaOverviewPagePaths
+                            type: object
+                            required: [th, en]
+                            properties:
+                              th: { type: string }
+                              en: { type: string }
+                          years:
+                            type: array
+                            items:
+                              type: object
+                              required: [id, data_path, active_trailers]
+                              properties:
+                                id: { type: string, example: life-story-2569 }
+                                data_path: *dramaOverviewPagePaths
+                                active_trailers:
+                                  type: array
+                                  items:
+                                    type: object
+                                    required: [drama_trailer_id, data_path]
+                                    properties:
+                                      drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                                      data_path:
+                                        type: object
+                                        required: [th, en, story, image, video]
+                                        properties:
+                                          th: { type: string }
+                                          en: { type: string }
+                                          story: { type: string }
+                                          image: { type: string }
+                                          video: { type: string }
+                      meta:
+                        type: object
+                        required: [object_key, etag]
+                        properties:
+                          object_key: { type: string, enum: [drama/overview.json] }
+                          etag: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/drama/{drama_id}:
     parameters:
       - $ref: "#/components/parameters/DramaPageId"

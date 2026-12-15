@@ -36,13 +36,16 @@ export async function verifyDramaStoryText(bucket: R2Bucket, key: string, text: 
   return !!object && matchesObject(object, key, new TextEncoder().encode(text).byteLength, text, httpMetadata);
 }
 
-export async function saveDerivedDramaObject(bucket: R2Bucket, key: string, text: string, metadata: R2HTTPMetadata) {
+export async function saveDerivedDramaObject(
+  bucket: R2Bucket, key: string, text: string, metadata: R2HTTPMetadata, beforeReplace?: () => Promise<void>,
+) {
   const size = new TextEncoder().encode(text).byteLength;
   if (size > MAX_BODY_BYTES) throw new Error("Generated Drama object exceeds the storage limit.");
   const current = await bucket.get(key);
   if (current && await matchesObject(current, key, size, text, metadata)) {
     return { status: "not_modified" as const, etag: current.etag, size_bytes: current.size };
   }
+  await beforeReplace?.();
   const saved = await bucket.put(key, text, {
     httpMetadata: metadata,
     onlyIf: current ? { etagMatches: current.etag } : new Headers({ "If-None-Match": "*" }),

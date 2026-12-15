@@ -39,6 +39,8 @@ describe("Drama Trailers", () => {
       ...trailer,
       id: expect.any(Number),
       is_cdn_data: false,
+      is_asset_image: false,
+      is_asset_video: false,
       data_path: {
         th: "/drama/life-story-2569/after-the-rain/th.json",
         en: "/drama/life-story-2569/after-the-rain/en.json",

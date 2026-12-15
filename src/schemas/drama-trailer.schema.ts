@@ -91,6 +91,8 @@ export const dramaTrailerRecord = z.strictObject({
     data_path: z.strictObject({ th: z.string(), en: z.string(), story: z.string(), image: z.string(), video: z.string() })
       .describe("Read-only R2 destinations based on the trailer year plus 543."),
     is_cdn_data: z.boolean().describe("Read-only readiness for both language documents and all three derived objects."),
+    is_asset_image: z.boolean().describe("Read-only readiness for all manifest image sources."),
+    is_asset_video: z.boolean().describe("Read-only readiness for all manifest video sources."),
     is_youtube: z.boolean(),
     is_tiktok: z.boolean(),
     is_web: z.boolean(),

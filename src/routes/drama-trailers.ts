@@ -64,3 +64,9 @@ dramaTrailerRoutes.post("/:drama_trailer_id/restore", async (c) => {
   setRecordHeaders(c, data.meta.version);
   return c.json({ data });
 });
+
+dramaTrailerRoutes.post("/:drama_trailer_id/asset-readiness", async (c) => {
+  const { drama_trailer_id } = parseParams(c, dramaTrailerIdInput);
+  const data = await unwrapDramaWrite(dramaWriter(c.env, drama_trailer_id).refreshAssets(drama_trailer_id));
+  return c.json({ data });
+});

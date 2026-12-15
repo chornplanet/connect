@@ -8,7 +8,7 @@ const imageSchema = z.strictObject({
   src: z.string(), alt: z.string(), category: z.literal("default"),
   mobile: variantSchema, thumbnail: variantSchema, desktop: variantSchema,
 });
-const manifestSchema = z.strictObject({
+export const dramaImageManifest = z.strictObject({
   drama_trailer_id: z.string(),
   image: z.strictObject({
     square: z.array(imageSchema.extend({ ratio: z.literal("1:1"), is_display: z.literal(true) })).length(1),
@@ -18,7 +18,7 @@ const manifestSchema = z.strictObject({
     verticals: z.array(imageSchema.extend({ ratio: z.literal("9:16") })).length(10),
   }),
 });
-const videoSchema = z.strictObject({
+export const dramaVideoManifest = z.strictObject({
   drama_trailer_id: z.string(), highlight: z.literal(true), watchSlug: z.string(),
   vdo: z.strictObject({
     short: z.array(z.strictObject({ src: z.string(), ratio: z.literal("9:16"), category: z.literal("intro") })).length(1),
@@ -39,7 +39,7 @@ export function buildDramaMedia(id: string, directory: string) {
   const { variant: square, ...squareBase } = image("square", "s.default", `${name} square image`);
   const { variant: desktop, ...desktopBase } = image("desktop", "d.default", `${name}-4 desktop image`);
   return {
-    image: manifestSchema.parse({
+    image: dramaImageManifest.parse({
       drama_trailer_id: id,
       image: {
         square: [{
@@ -67,7 +67,7 @@ export function buildDramaMedia(id: string, directory: string) {
         }),
       },
     }),
-    video: videoSchema.parse({
+    video: dramaVideoManifest.parse({
       drama_trailer_id: id, highlight: true, watchSlug: `/drama/${id}/intro`,
       vdo: { short: [{ src: `${root}/video/short.intro.mp4`, ratio: "9:16", category: "intro" }] },
     }),

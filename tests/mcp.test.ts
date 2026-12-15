@@ -629,6 +629,8 @@ describe("People MCP", () => {
       drama_trailer: {
         ...drama_trailer,
         is_cdn_data: false,
+        is_asset_image: false,
+        is_asset_video: false,
         data_path: {
           th: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/th.json`,
           en: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/en.json`,
