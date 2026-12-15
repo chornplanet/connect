@@ -343,7 +343,11 @@ async function syncCdnData(env: Store, parent: ParentLifecycle, story?: DramaSto
   async function save(kind: "image" | "video"): Promise<DramaAssetWriteResult> {
     const object_key = siblingKey(parent, kind);
     try {
-      return { ...await saveDerivedDramaObject(storage, object_key, serialize(media[kind]), { contentType }), object_key, error: null };
+      const saved = await saveDerivedDramaObject(storage, object_key, serialize(media[kind]), { contentType }, async () => {
+        const flag = kind === "image" ? "is_asset_image" : "is_asset_video";
+        await env.DB.prepare(`UPDATE drama_trailers SET ${flag} = 0 WHERE drama_trailer_id = ? AND ${flag} = 1`).bind(id).run();
+      });
+      return { ...saved, object_key, error: null };
     } catch (error) {
       console.error("Drama media synchronization failed", { object_key, error: String(error) });
       return {

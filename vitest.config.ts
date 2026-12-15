@@ -12,7 +12,7 @@ export default defineConfig({
       return {
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
-          r2Buckets: ["DRAMA_CONTENT_BUCKET"],
+          r2Buckets: ["DRAMA_CONTENT_BUCKET", "DRAMA_ASSET_BUCKET"],
           bindings: {
             API_TOKEN: "test-token",
             TEST_MIGRATIONS: migrations,

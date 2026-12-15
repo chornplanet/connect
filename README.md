@@ -936,6 +936,18 @@ keys and availability, plus `is_cdn_data` for the five-object set.
 
 ### Derived media manifests and readiness
 
+Migration `0014` adds the read-only `is_asset_image` and `is_asset_video`
+booleans to trailer records. They default to `false`. Set `R2_ASSET_BUCKET`
+alongside `R2_DATA_BUCKET` for local development and deployment. After the
+parent project's asset preparation, call authenticated
+`POST /v1/drama/trailers/{drama_trailer_id}/asset-readiness`.
+Connect reads both manifests from the data bucket and verifies each `src`
+in the asset bucket. Each result reports its own status and missing paths.
+GET and list return the last verified flags; they do not scan R2. A replaced
+manifest or soft-deleted trailer clears the relevant readiness flags without
+incrementing the editorial version. `is_cdn_data` still measures JSON and
+derived-object availability independently.
+
 An active content write generates `image.json` and `video.json` alongside the
 language documents. The image manifest describes a square image, a desktop
 image with an Open Graph variant, and ten vertical images. The video manifest

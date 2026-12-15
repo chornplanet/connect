@@ -4,6 +4,7 @@ import { parseJsonBody, parseParams, parseQuery, readExpectedVersion, setRecordH
 import { dramaContentWriteTag } from "../schemas/drama-content.schema";
 import { dramaPageDocument, dramaPageId, dramaPageIdentity, dramaPageList, dramaPagePatch } from "../schemas/drama-page.schema";
 import { getPersonQuerySchema } from "../schemas/query.schema";
+import { regenerateDramaOverview } from "../services/drama-overview.service";
 import { getDramaPageContent, type DramaPageContentChange } from "../services/drama-page-content.service";
 import { createDramaPage, getDramaPage, listDramaPages } from "../services/drama-page.service";
 import { dramaPageWriter, unwrapDramaWrite } from "../services/drama-writes";
@@ -46,6 +47,7 @@ async function changeDocument(c: Context<AppContext>, operation: DramaPageConten
 }
 
 dramaPageRoutes.get("/", async (c) => c.json(await listDramaPages(c.env.DB, parseQuery(c, dramaPageList))));
+dramaPageRoutes.post("/overview", async (c) => c.json({ data: await regenerateDramaOverview(c.env) }));
 dramaPageRoutes.post("/", async (c) => {
   const { drama_id } = await parseJsonBody(c, dramaPageId);
   const data = await createDramaPage(c.env.DB, drama_id);
