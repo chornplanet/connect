@@ -47,11 +47,10 @@ export class DramaWrites extends DurableObject<AppEnv> {
         }
       }
       const saved = await changeDramaTrailer(this.env.DB, id, version, change);
-      if (this.env.DRAMA_CONTENT_BUCKET && (change.operation !== "update" ||
-          change.patch.title_th !== undefined || change.patch.title_en !== undefined || change.patch.soundtrack !== undefined)) {
-        const { drama_trailer_id, data_path, title_th, title_en, soundtrack } = saved.drama_trailer;
+      if (this.env.DRAMA_CONTENT_BUCKET && change.operation !== "update") {
+        const { drama_trailer_id, data_path } = saved.drama_trailer;
         await syncDramaStoryText(this.env, {
-          drama_trailer_id, data_path, title_th, title_en, song_id: soundtrack.song_id, deleted_at: saved.meta.deleted_at,
+          drama_trailer_id, data_path, deleted_at: saved.meta.deleted_at,
         });
       }
       return saved;

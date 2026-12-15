@@ -2,7 +2,7 @@ import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "2.3.0" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "2.4.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),
@@ -20,7 +20,7 @@ export const connectInstructions = [
 export function capabilityGuide(domain?: CapabilityDomain) {
   return {
     server: connectServerInfo,
-    api_version: "2.2.0",
+    api_version: "2.3.0",
     schema_version: connectServerInfo.version,
     instructions: connectInstructions,
     relationships: {
@@ -52,10 +52,11 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         create: z.toJSONSchema(dramaContentInput, { io: "input" }),
         patch: z.toJSONSchema(dramaContentPatch, { io: "input" }),
         example: { name: "get_drama_content", arguments: { drama_trailer_id: "the-day-no-one-sees-us", language: "th" } },
-        hashtags: "Each tag starts with # and has no whitespace. tags_mandatory must contain #ChornPlanetDrama. Keep the approved soundtrack artist hashtag in the applicable sets. publication_tags.website uses unique(tags + tags_mandatory); short_video uses unique(tags_short + tags_mandatory) and must contain exactly five tags. First occurrence wins; stories keep their original text and attribution.",
+        hashtags: "Each tag starts with # and has no whitespace. tags_mandatory must contain #ChornPlanetDrama. When a soundtrack is selected, include its artist nickname hashtag in tags. publication_tags.website uses unique(tags + tags_mandatory); short_video uses unique(tags_short + tags_mandatory) and must contain exactly five tags. First occurrence wins.",
         concurrency: "Read meta.write_etag, then send it as MCP etag or REST If-Match. meta.etag is the underlying R2 ETag.",
         completeness: "Register Thai and English independently, then call get_bilingual_drama_content. Only two active, valid documents are complete. On partial failure keep verified successes and retry only the missing language after review.",
-        story_text: "Content writes report generated, pending, or failed for the private sibling story.txt. It requires both active language documents and an active soundtrack and artist. Pending or failed does not undo the JSON write. To retry after review, use the current write ETag and re-submit unchanged content.",
+        composition: "Write a localized title and a music_template of Thai title, English title, blank line and song credit, in that order in both languages. When a soundtrack is selected, use the registered trailer titles, active song name and artist nickname. Keep long_story and short_story narrative-only. Legacy reads may omit title and music_template.",
+        story_text: "Thai writes report generated, not_modified, pending, failed, or migration_required for the private sibling story.txt. English writes never synchronize it. A failed story operation does not undo the JSON write. Review the Thai document then retry with its current write ETag.",
         lifecycle: "Delete sets R2 object metadata; normal reads omit it and the language remains reserved. Read with include_deleted=true to restore. Parent soft deletion hides both languages without changing their objects.",
         limitations: "Full-text search is retired. List and statistics use bounded R2 metadata scans; list by trailer for a narrower scope. Two language writes are not atomic.",
       },
@@ -76,7 +77,8 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         ETAG_CONFLICT: "Read the current document, review its contents and deletion state, then retry with its meta.write_etag.",
         DRAMA_TRAILER_YEAR_HAS_CONTENT: "Keep the current trailer year. Relocation is not supported.",
         INVALID_DRAMA_TRAILER: "Read the parent trailer and confirm it exists and is active.",
-        DRAMA_CONTENT_NOT_DELETED: "Read the existing content rather than retrying restore.",
+         DRAMA_CONTENT_NOT_DELETED: "Read the existing content rather than retrying restore.",
+         DRAMA_CONTENT_MIGRATION_REQUIRED: "Use a current write ETag and supply both canonical fields and clean narratives in a reviewed replacement or patch.",
       } : {}),
     },
   };

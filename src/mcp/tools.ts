@@ -333,12 +333,12 @@ export function connectMcpServer(
     false, duplicateDramaContentResult);
   drama("get_drama_content_statistics", "Count records and measure active trailer coverage by language.",
     z.strictObject({}), async () => ({ data: await getDramaContentStatistics(env) }), false, dramaContentStatisticsResult);
-  drama("create_drama_content", "Create and verify one language document for an active trailer.",
+  drama("create_drama_content", "Create and verify one language document for an active trailer. Thai writes also synchronize story.txt.",
     z.strictObject({ drama_content: dramaContentInput }),
     async ({ drama_content }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_content.drama_trailer_id).createContent(drama_content)),
     }), true, dramaContentResult);
-  drama("update_drama_content", "Send meta.write_etag as etag and either a full drama_content replacement or a patch.",
+  drama("update_drama_content", "Send meta.write_etag as etag and either a full drama_content replacement or a patch. Thai writes also synchronize story.txt.",
     dramaContentUpdate, async (input) => ({
       data: await unwrapDramaWrite(dramaWriter(env, input.drama_trailer_id).changeContent(
         { drama_trailer_id: input.drama_trailer_id, language: input.language }, input.etag,

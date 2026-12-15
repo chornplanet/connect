@@ -1,35 +1,11 @@
-type StoryText = {
-  titleTh: string;
-  titleEn: string;
-  longStory: string;
-  songTitle: string;
-  artist: string;
-  tags: readonly string[];
-};
+import { publicationTags, type DramaContent } from "../schemas/drama-content.schema";
 
-export function formatDramaStoryText({ titleTh, titleEn, longStory, songTitle, artist, tags }: StoryText) {
-  const singleLine = (value: string) => value.trim().replace(/[ \t]*[\r\n]+[ \t]*/g, " ");
-  if (!titleTh.trim() || !titleEn.trim()) throw new Error("Drama Trailer is missing a title.");
-  let body = longStory.replace(/\r\n?/g, "\n")
-    .replace(/^\uFEFF?title:\n[^\n]+\n[ \t]*\nstory:\n(?:[ \t]*\n)?/u, "")
-    .trimEnd();
+export function formatMusicTemplate(titleTh: string, titleEn: string, songTitle: string, artist: string) {
+  return `🎬 ${titleTh}\n${titleEn}\n\n🎵 ${songTitle} — ${artist}`;
+}
 
-  // Recognize publication markers only at the end, where an old footer can
-  // include stale titles, soundtrack credits or hashtags.
-  const trailingTags = /\n[ \t\n]*tags:\n#[^\s#]+(?:[ \t]+#[^\s#]+)*$/u;
-  const trailingSong = /(?:^|\n)🎵 [^\n]+ [—–-] [^\n]+$/u;
-  const trailingTitles = /(?:^|\n)🎬 [^\n]+(?:\n(?!🎬|🎵|tags:)[^\n]+)?$/u;
-  const withoutTags = body.replace(trailingTags, "").trimEnd();
-  const withoutSong = withoutTags.replace(trailingSong, "").trimEnd();
-  const withoutTitles = withoutSong.replace(trailingTitles, "").trimEnd();
-  if (withoutSong !== withoutTags || withoutTitles !== withoutSong) body = withoutTitles;
-  if (!body.trim()) throw new Error("Thai long_story has no narrative after removing publication formatting.");
-
-  const thaiTitle = singleLine(titleTh);
-  return [
-    "title:", thaiTitle, "", "story:", "", body, "",
-    `🎬 ${thaiTitle}`, singleLine(titleEn), "",
-    `🎵 ${singleLine(songTitle)} — ${singleLine(artist)}`, "",
-    "tags:", tags.join(" "), "",
-  ].join("\n");
+export function formatDramaStoryText(content: DramaContent) {
+  const story = content.long_story.replace(/\r\n?/g, "\n").trimEnd();
+  const tags = publicationTags(content).website.join(" ");
+  return `title:\n${content.title}\n\nstory:\n\n${story}\n\n${content.music_template}\n\ntags:\n${tags}\n`;
 }
