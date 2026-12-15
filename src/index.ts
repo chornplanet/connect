@@ -13,6 +13,7 @@ import { dramaContentAlias, dramaContentAliasRoutes, dramaContentPath, dramaCont
 import { dramaPagePath, dramaPageRoutes } from "./routes/drama-pages";
 import { mcpRoutes } from "./mcp";
 export { DramaWrites } from "./services/drama-writes";
+export { DramaPublication } from "./services/drama-publication";
 
 const app = new Hono<AppContext>();
 

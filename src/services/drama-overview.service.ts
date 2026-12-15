@@ -2,8 +2,8 @@ import { ApiError } from "../lib/errors";
 import type { AppEnv } from "../types/env";
 import type { DramaTrailerDataPath } from "./drama-trailer.service";
 
-const objectKey = "drama/overview.json";
-const overviewId = "the-world-of-drama";
+export const dramaOverviewKey = "drama/overview.json";
+export const dramaOverviewId = "the-world-of-drama";
 
 type Store = Pick<AppEnv, "DB"> & {
   DRAMA_CONTENT_BUCKET?: Pick<R2Bucket, "head" | "put">;
@@ -28,7 +28,7 @@ export async function regenerateDramaOverview(env: Store) {
     throw new ApiError(503, "DRAMA_OVERVIEW_STORAGE_UNAVAILABLE", "Drama overview storage is not configured.");
   }
 
-  const previous = await storage.head(objectKey);
+  const previous = await storage.head(dramaOverviewKey);
   const { results } = await env.DB.prepare(`
     WITH years AS (SELECT DISTINCT year FROM drama_trailers WHERE deleted_at IS NULL)
     SELECT years.year, trailer.drama_trailer_id, trailer.data_path
@@ -55,8 +55,8 @@ export async function regenerateDramaOverview(env: Store) {
     }
   }
 
-  const document = { id: overviewId, data_path: pagePaths(overviewId), years: [...years.values()] };
-  const saved = await storage.put(objectKey, `${JSON.stringify(document, null, 2)}\n`, {
+  const document = { id: dramaOverviewId, data_path: pagePaths(dramaOverviewId), years: [...years.values()] };
+  const saved = await storage.put(dramaOverviewKey, `${JSON.stringify(document, null, 2)}\n`, {
     onlyIf: previous ? { etagMatches: previous.etag } : new Headers({ "If-None-Match": "*" }),
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
