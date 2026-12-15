@@ -1101,12 +1101,17 @@ verified site cutover.
 
 ## Drama Pages
 
-`/v1/drama` manages localized landing-page documents. Apply migration `0012`
-before running a Worker that serves these routes. D1 holds the registry with an
+`/v1/drama` manages localized landing-page documents. Apply migrations `0012`
+and `0013` before deploying the Worker. D1 holds the registry with an
 auto-incrementing `id`, an immutable `drama_id`, and generated `data_path` values
 such as `/drama/the-world-of-drama/en.json`. The JSON documents live in the
 private `R2_DATA_BUCKET`, at keys like `drama/the-world-of-drama/en.json`
 without a leading slash. This API is REST-only and uses the usual bearer token.
+
+Annual IDs such as `life-story-2569` and `life-story-2570` use the same API.
+Their documents sit at `drama/{drama_id}/{language}.json`, alongside trailer
+directories under the same year (for example,
+`drama/life-story-2569/{drama_trailer_id}/th.json`).
 
 | Method and path (relative to `/v1/drama`) | Behavior |
 | --- | --- |

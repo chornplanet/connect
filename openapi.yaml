@@ -128,7 +128,8 @@ components:
       type: string
       minLength: 3
       maxLength: 120
-      pattern: '^(?!(?:contents|trailers|drama_contents|restore|search|statistics|check-duplicate)$|life-story-)[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])'
+      pattern: '^(?!(?:contents|trailers|drama_contents|restore|search|statistics|check-duplicate)$)[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])'
+      description: Immutable lowercase kebab-case ID. Annual IDs such as life-story-2569 are allowed.
       example: the-world-of-drama
     DramaPageCreate:
       type: object
