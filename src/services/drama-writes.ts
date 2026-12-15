@@ -2,7 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import { ApiError, isApiError } from "../lib/errors";
 import type { DramaContent, DramaContentIdentity } from "../schemas/drama-content.schema";
 import type { AppEnv } from "../types/env";
-import { changeDramaContent, createDramaContent, hasDramaContent, syncDramaStoryText, type ContentChange } from "./drama-content.service";
+import {
+  changeDramaContent, createDramaContent, hasDramaContent, syncDramaTrailerContentLifecycle, type ContentChange,
+} from "./drama-content.service";
 import { changeDramaTrailer, getDramaTrailer } from "./drama-trailer.service";
 
 type TrailerChange = Parameters<typeof changeDramaTrailer>[3];
@@ -49,7 +51,7 @@ export class DramaWrites extends DurableObject<AppEnv> {
       const saved = await changeDramaTrailer(this.env.DB, id, version, change);
       if (this.env.DRAMA_CONTENT_BUCKET && change.operation !== "update") {
         const { drama_trailer_id, data_path } = saved.drama_trailer;
-        await syncDramaStoryText(this.env, {
+        saved.drama_trailer.is_cdn_data = await syncDramaTrailerContentLifecycle(this.env, {
           drama_trailer_id, data_path, deleted_at: saved.meta.deleted_at,
         });
       }

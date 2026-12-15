@@ -13,9 +13,9 @@ export async function getDramaSoundtrack(db: D1Database, songId: string) {
   return songTitle && artist ? { songTitle, artist, nicknames: [song?.th ?? null, song?.en ?? null] } : null;
 }
 
-async function matchesStory(object: R2ObjectBody, key: string, size: number, text: string) {
-  if (object.key !== key || object.size !== size || object.httpMetadata?.contentType !== httpMetadata.contentType ||
-      object.httpMetadata?.contentLanguage !== httpMetadata.contentLanguage) {
+async function matchesObject(object: R2ObjectBody, key: string, size: number, text: string, metadata: R2HTTPMetadata) {
+  if (object.key !== key || object.size !== size || object.httpMetadata?.contentType !== metadata.contentType ||
+      object.httpMetadata?.contentLanguage !== metadata.contentLanguage || object.customMetadata?.deleted_at) {
     await object.body.cancel();
     return false;
   }
@@ -27,19 +27,31 @@ async function matchesStory(object: R2ObjectBody, key: string, size: number, tex
   }
 }
 
-export async function saveDramaStoryText(bucket: R2Bucket, key: string, text: string) {
+export function saveDramaStoryText(bucket: R2Bucket, key: string, text: string) {
+  return saveDerivedDramaObject(bucket, key, text, httpMetadata);
+}
+
+export async function verifyDramaStoryText(bucket: R2Bucket, key: string, text: string) {
+  const object = await bucket.get(key);
+  return !!object && matchesObject(object, key, new TextEncoder().encode(text).byteLength, text, httpMetadata);
+}
+
+export async function saveDerivedDramaObject(bucket: R2Bucket, key: string, text: string, metadata: R2HTTPMetadata) {
   const size = new TextEncoder().encode(text).byteLength;
-  if (size > MAX_BODY_BYTES) throw new Error("Generated story.txt exceeds the storage limit.");
+  if (size > MAX_BODY_BYTES) throw new Error("Generated Drama object exceeds the storage limit.");
   const current = await bucket.get(key);
-  if (current && await matchesStory(current, key, size, text)) {
+  if (current && await matchesObject(current, key, size, text, metadata)) {
     return { status: "not_modified" as const, etag: current.etag, size_bytes: current.size };
   }
-  const saved = await bucket.put(key, text, { httpMetadata });
+  const saved = await bucket.put(key, text, {
+    httpMetadata: metadata,
+    onlyIf: current ? { etagMatches: current.etag } : new Headers({ "If-None-Match": "*" }),
+  });
   const verified = await bucket.get(key);
   if (!saved || !verified || verified.version !== saved.version || verified.etag !== saved.etag) {
     await verified?.body.cancel();
-    throw new Error("story.txt storage metadata could not be verified.");
+    throw new Error("Derived object storage metadata could not be verified.");
   }
-  if (!await matchesStory(verified, key, size, text)) throw new Error("story.txt read-back differs from the generated text.");
+  if (!await matchesObject(verified, key, size, text, metadata)) throw new Error("Derived object read-back differs.");
   return { status: "generated" as const, etag: verified.etag, size_bytes: verified.size };
 }

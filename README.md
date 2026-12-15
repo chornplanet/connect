@@ -760,7 +760,7 @@ review. The fixture is not a runtime data source.
 Drama Contents replaces the `web.drama.th`, `short.drama.th`, and
 `pinned.drama.th` authoring templates. Each active Drama Trailer can have one
 immutable `(drama_trailer_id, language)` identity per exact lowercase `th` or `en`.
-Connect uses D1 only for parent and soundtrack master data. It provides no
+Connect uses D1 for trailer, cast, and soundtrack master data. It provides no
 automatic translation or language fallback.
 
 ### Storage and configuration
@@ -776,11 +776,10 @@ Keys have the form `drama/life-story-{year + 543}/{drama_trailer_id}/{language}.
 using the trailer's registered Gregorian year. For example,
 `drama/life-story-2569/the-day-no-one-sees-us/th.json`. Migration `0009`
 adds `drama_trailers.data_path`, a generated JSON field. Migration `0010`
-extends it to `{ th, en, story }` in REST and MCP trailer records. `story`
-points to `story.txt` in the same directory. The paths include a leading `/` and are calculated
-for existing and new trailers. Omit `data_path` in create and update requests.
-A path is a destination, not evidence that its object exists. Apply migration
-`0010` before deploying the Worker version that uses the new story path.
+adds `story`; migration `0011` adds `image` and `video` in the same directory.
+The paths include a leading `/` and are calculated for existing and new trailers.
+Omit `data_path` and `is_cdn_data` in create and update requests. Apply `0011`
+before deploying the Worker that uses all five paths.
 Trailer year changes are rejected while either language object exists, including
 a soft-deleted object. A per-trailer Durable Object serializes these operations
 with content writes; it stores no publication data. When releasing `2.1.0` on a
@@ -806,6 +805,12 @@ separately.
 | `music_template` | The same Thai-first bilingual title and soundtrack block in both languages. |
 | `pinned_comment` | Standalone pinned comment for publication. |
 | `tags`, `tags_short`, `tags_mandatory` | Long-form, short-form, and common brand hashtags, respectively. |
+
+Connect adds four read-only fields to the stored document: `cast` (localized
+names in trailer cast order), `soundtrack` (catalog song and artist credit, or
+`null` when no song is selected), `category`, and `sub_category` (copied from
+the trailer). Omit them from write requests. They reflect the source records
+at the time of a content write; older stored copies can lack these fields.
 
 Keep the title, music block, pinned comment, and hashtags out of both narratives.
 `music_template` is a single JSON string with LF line breaks and no final
@@ -859,7 +864,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI is `2.3.0`; the MCP server and capability schema are `2.4.0`.
+REST/OpenAPI is `2.4.0`; the MCP server and capability schema are `2.5.0`.
 Creation clients must now supply `title` and `music_template`.
 
 | REST | MCP |
@@ -926,7 +931,25 @@ restore; deletion remains available for a hidden child.
 
 Bilingual GET returns `availability.th`, `availability.en`, `documents.th`,
 `documents.en`, and `complete`. Only two valid, active documents are
-complete. This describes JSON availability; it does not verify `story.txt`.
+complete. It also returns `assets.image` and `assets.video` with their R2
+keys and availability, plus `is_cdn_data` for the five-object set.
+
+### Derived media manifests and readiness
+
+An active content write generates `image.json` and `video.json` alongside the
+language documents. The image manifest describes a square image, a desktop
+image with an Open Graph variant, and ten vertical images. The video manifest
+describes the short intro. Their paths are based on the trailer's Buddhist
+Era year and ID. These are metadata files; no PNG, WebP, or MP4 is created.
+
+Writes report `is_cdn_data` and, on active writes, `assets.image` and
+`assets.video` (`generated`, `not_modified`, or `failed`). The trailer's
+read-only `is_cdn_data` defaults to false and becomes true after Connect verifies
+both active enriched language documents, Thai `story.txt`, and both media
+manifests. A soft deletion clears readiness; restore rechecks it. This flag
+does not change the trailer's editorial version. A failed derived write
+does not undo the saved language document; retry with a fresh write ETag.
+Use Connect for writes and deletions so it can keep D1 readiness in sync.
 
 List accepts `drama_trailer_id`, `language`, `include_deleted`, `page`, `limit`,
 `sort=drama_trailer_id|language|uploaded_at`, and `order=asc|desc`, and returns
@@ -981,7 +1004,7 @@ artist edit, update the stored Thai title and template as appropriate to
 refresh the file.
 
 Thai write responses include `data.story_text`; English writes, GET, list and validation-only
-responses retain their existing shape. HTTP `201` or `200` confirms the
+responses omit it. HTTP `201` or `200` confirms the
 language JSON write; check the separate story result:
 
 | `story_text.status` | Meaning |
@@ -1014,7 +1037,7 @@ curl --fail-with-body -X PUT -H "Authorization: Bearer $API_TOKEN" \
 
 ### Migration, registration, and legacy cutover
 
-Legacy R2 objects missing both new fields remain readable with their original
+Legacy R2 objects missing `title` and `music_template` remain readable with their original
 text and allow delete and restore. `PATCH` without both fields on a legacy
 object returns `409 DRAMA_CONTENT_MIGRATION_REQUIRED`. An ETag-guarded
 canonical `PUT` or a complete upgrade patch can add the fields and move
@@ -1024,8 +1047,9 @@ provide both fields, move the publication block to `music_template`, and
 verify the trailer titles and soundtrack credit. Matching artist hashtags
 belong in `tags`.
 
-Use `scripts/migrate-drama-content.mjs` to dry-run an explicitly selected
-trailer through REST. Review the proposed values, removed footer text and
+Use `scripts/migrate-drama-content.mjs` to dry-run explicitly selected
+trailers through REST. Update existing canonical documents through the same
+tool to add missing derived fields and manifests. Review the proposed values, removed footer text and
 narrative lengths before an authorized `--apply`. The tool skips deleted
 records, does not invent metadata, and stops work on a document when it
 encounters ambiguous content or a write conflict. It applies Thai first
@@ -1036,10 +1060,12 @@ node scripts/migrate-drama-content.mjs --trailer the-day-no-one-sees-us
 # After review, use the same command with --apply on the approved origin.
 ```
 
-Deploy the read-compatible Worker and verify legacy reads before any
-production upgrade. After canonical objects have been written, use a
-read-compatible version for recovery; Connect 2.3.0 does not accept the
-new fields on reads.
+Before an approved production backfill, capture a D1 Time Travel bookmark,
+export D1, and back up the affected R2 objects privately. Apply `0011`, deploy
+the read-compatible Worker, and verify legacy reads before applying the
+reviewed dry run. Verify both languages and the three derived objects per
+trailer after applying. Use an enrichment-compatible Worker for recovery;
+earlier versions reject the four new fields.
 
 For historical D1-to-R2 cutovers:
 

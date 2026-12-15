@@ -27,3 +27,13 @@ export function contentPayload(drama_trailer_id: string, language: "th" | "en" =
     tags_mandatory: ["#ChornPlanetDrama", "#Artist"],
   };
 }
+
+export function enrichedPayload(input: ReturnType<typeof contentPayload>, soundtrack: string | null = null) {
+  const { drama_trailer_id, language, title, ...editable } = input;
+  return {
+    drama_trailer_id, language, title,
+    cast: language === "th" ? "นิรันดร์ ธารทดสอบ" : "Niran Teststream",
+    soundtrack, category: afterTheRain.category, sub_category: afterTheRain.sub_category,
+    ...editable,
+  };
+}

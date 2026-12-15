@@ -38,10 +38,13 @@ describe("Drama Trailers", () => {
     expect(record.data.drama_trailer).toEqual({
       ...trailer,
       id: expect.any(Number),
+      is_cdn_data: false,
       data_path: {
         th: "/drama/life-story-2569/after-the-rain/th.json",
         en: "/drama/life-story-2569/after-the-rain/en.json",
         story: "/drama/life-story-2569/after-the-rain/story.txt",
+        image: "/drama/life-story-2569/after-the-rain/image.json",
+        video: "/drama/life-story-2569/after-the-rain/video.json",
       },
     });
     expect(record.data.drama_trailer.id).toBeGreaterThan(0);
@@ -84,6 +87,7 @@ describe("Drama Trailers", () => {
     expect((await api(path, { method: "DELETE" })).status).toBe(428);
     expect((await patch(path, 1, { drama_trailer_id: "changed-id" })).status).toBe(400);
     expect((await patch(path, 1, { data_path: { th: "/other/th.json", en: "/other/en.json" } })).status).toBe(400);
+    expect((await patch(path, 1, { is_cdn_data: true })).status).toBe(400);
     expect((await patch(path, 1, { lead_character_role: { th: leadRole.th } })).status).toBe(400);
     const attempts = await Promise.all([
       patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", is_youtube: true }),

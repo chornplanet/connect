@@ -10,9 +10,10 @@ const roleMigration = laterMigrations.find(({ name }) => name === "0006_drama_tr
 const contentMigration = laterMigrations.find(({ name }) => name === "0007_drama_contents.sql");
 const dataPathMigration = laterMigrations.find(({ name }) => name === "0009_drama_trailer_data_path.sql");
 const storyPathMigration = laterMigrations.find(({ name }) => name === "0010_drama_trailer_story_path.sql");
+const cdnMigration = laterMigrations.find(({ name }) => name === "0011_drama_cdn_content.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration) {
-  throw new Error("Expected the legacy, API, lead role, Drama Contents, data path, and story path migrations.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration) {
+  throw new Error("Expected People and Drama migrations through 0011.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -84,8 +85,15 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   };
   expect(await row.first()).toEqual({ ...withRole, data_path: JSON.stringify(paths) });
   await applyD1Migrations(env.DB, [storyPathMigration]);
+  const directory = `/drama/life-story-2569/${drama_trailer_id}`;
+  const story = `${directory}/story.txt`;
   expect(await row.first()).toEqual({
-    ...withRole, data_path: JSON.stringify({ ...paths, story: `/drama/life-story-2569/${drama_trailer_id}/story.txt` }),
+    ...withRole, data_path: JSON.stringify({ ...paths, story }),
+  });
+  await applyD1Migrations(env.DB, [cdnMigration]);
+  expect(await row.first()).toEqual({
+    ...withRole, is_cdn_data: 0,
+    data_path: JSON.stringify({ ...paths, story, image: `${directory}/image.json`, video: `${directory}/video.json` }),
   });
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
     .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });

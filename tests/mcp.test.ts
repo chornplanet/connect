@@ -444,7 +444,7 @@ describe("People MCP", () => {
       const drama = await discover({ domain: "drama" }, credential);
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.3.0", schema_version: "2.4.0",
+        api_version: "2.4.0", schema_version: "2.5.0",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
@@ -545,7 +545,7 @@ describe("People MCP", () => {
         const params = { name: "get_connect_capabilities", arguments: { domain: domain.group } };
         const { result: { structuredContent: catalog } } = await responseBody(await send("tools/call", params, auth, modern));
         expect(catalog).toMatchObject({
-          server: { name: `chorn-planet-${domain.name}`, version: "2.4.0" },
+          server: { name: `chorn-planet-${domain.name}`, version: "2.5.0" },
           active_domain: domain.name, max_tool_count: 28, registered_tool_count: tools.length,
         });
         expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(names);
@@ -597,10 +597,11 @@ describe("People MCP", () => {
     expect(created.data.drama_trailer.drama_trailer_id).toBe(drama_trailer_id);
     for (const language of ["th", "en"] as const) {
       const drama_content = contentPayload(drama_trailer_id, language);
-      expect((await callDrama("create_drama_content", { drama_content })).data.drama_content).toEqual(drama_content);
+      expect((await callDrama("create_drama_content", { drama_content })).data.drama_content)
+        .toMatchObject({ ...drama_content, soundtrack: null, cast: expect.any(String) });
     }
     const bilingual = await callDrama("get_bilingual_drama_content", { drama_trailer_id });
-    expect(bilingual.data.complete).toBe(true);
+    expect(bilingual.data).toMatchObject({ complete: true, is_cdn_data: true });
     expect(await (await api(`/v1/drama/contents/${drama_trailer_id}`)).json()).toEqual(bilingual);
   });
 
@@ -627,10 +628,13 @@ describe("People MCP", () => {
     expect(created.data).toMatchObject({
       drama_trailer: {
         ...drama_trailer,
+        is_cdn_data: false,
         data_path: {
           th: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/th.json`,
           en: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/en.json`,
           story: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/story.txt`,
+          image: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/image.json`,
+          video: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/video.json`,
         },
       },
       meta: { version: 1 },
@@ -671,8 +675,10 @@ describe("People MCP", () => {
     expect(invalid.error ?? invalid.result?.isError).toBeTruthy();
     const created = await tool("create_drama_content", { drama_content });
     expect(created).toMatchObject({ data: { drama_content, meta: { etag: expect.any(String), write_etag: expect.any(String) } } });
-    const { story_text, ...record } = created.data;
+    const { story_text, assets, is_cdn_data, ...record } = created.data;
     expect(story_text).toMatchObject({ status: "generated", missing: [] });
+    expect(assets).toMatchObject({ image: { status: "generated" }, video: { status: "generated" } });
+    expect(is_cdn_data).toBe(false);
     expect(await (await api(path)).json()).toEqual({ data: record });
     expect(await tool("get_drama_content", identity, reader)).toEqual({ data: record });
     expect(await tool("list_drama_contents", identity, dot)).toMatchObject({ data: [record] });

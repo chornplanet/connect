@@ -17,6 +17,10 @@ function setup() {
   }
   const writes = [];
   const request = async (path, { method = "GET", body, etag } = {}) => {
+    if (path === `/v1/drama/contents/${id}`) return {
+      is_cdn_data: ["th", "en"].every((language) => !!stored[language].drama_content.cast),
+      assets: { image: { exists: true }, video: { exists: true } },
+    };
     if (path.startsWith("/v1/drama/trailers/")) return { drama_trailer: {
       title_th: contentPayload(id, "th").title, title_en: contentPayload(id, "en").title,
       soundtrack: { song_id: "tham-yang-wai-pai-tor" },
@@ -28,8 +32,12 @@ function setup() {
     if (method === "PUT") {
       writes.push(language);
       if (etag !== stored[language].meta.write_etag) throw Object.assign(new Error("ETag conflict"), { status: 409 });
-      stored[language] = { drama_content: body, meta: { ...stored[language].meta, write_etag: '"new"' } };
-      return { ...stored[language], ...(language === "th" && { story_text: { status: "generated" } }) };
+      const derived = { cast: "Test Cast", soundtrack: "ยังไหว...ไปต่อ — THAM", category: "Drama", sub_category: "Career" };
+      stored[language] = { drama_content: { ...body, ...derived }, meta: { ...stored[language].meta, write_etag: '"new"' } };
+      return {
+        ...stored[language], ...(language === "th" && { story_text: { status: "generated" } }),
+        assets: { image: { status: "generated" }, video: { status: "generated" } },
+      };
     }
     return structuredClone(stored[language]);
   };
@@ -56,7 +64,19 @@ it("dry-runs then migrates exact legacy footers with an ETag and preserves narra
       title: contentPayload(id, language).title, music_template: dryRun[0].music_template,
     });
   }
-  expect((await migrateDramaContent(id, request, { report })).map(({ status }) => status)).toEqual(["already_canonical", "already_canonical"]);
+  expect((await migrateDramaContent(id, request, { report })).map(({ status }) => status)).toEqual(["already_current", "already_current"]);
+});
+
+it("enriches canonical documents without changing their editable fields", async () => {
+  const { stored, writes, request } = setup();
+  for (const language of ["th", "en"]) stored[language].drama_content = contentPayload(id, language);
+  const original = structuredClone(stored);
+  expect((await migrateDramaContent(id, request, { apply: true, report: () => {} })).map(({ status }) => status))
+    .toEqual(["migrated", "migrated"]);
+  expect(writes).toEqual(["th", "en"]);
+  for (const language of writes) {
+    expect(stored[language].drama_content).toMatchObject({ ...original[language].drama_content, cast: "Test Cast" });
+  }
 });
 
 it("reports ETag conflicts and leaves ambiguous narrative suffixes untouched", async () => {

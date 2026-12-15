@@ -3,6 +3,10 @@ import { pathToFileURL } from "node:url";
 
 const collection = "/v1/drama/contents";
 
+export function editableDramaContent({ cast, soundtrack, category, sub_category, ...editable }) {
+  return editable;
+}
+
 function stripVerifiedFooter(narrative, footers) {
   // Only remove a complete, matched suffix separated from the narrative by a blank line.
   const separator = /\r\n|\r|\n/g;
@@ -22,6 +26,7 @@ export async function migrateDramaContent(id, request, { apply = false, report =
     results.push(entry);
     report({ drama_trailer_id: id, ...entry });
   };
+  let ready;
   for (const language of ["th", "en"]) {
     const path = `${collection}/${id}/${language}`;
     let entry = { language };
@@ -31,48 +36,19 @@ export async function migrateDramaContent(id, request, { apply = false, report =
         record({ ...entry, status: "skipped", reason: "Content or trailer is deleted." });
         continue;
       }
-      const content = stored.drama_content;
+      const content = editableDramaContent(stored.drama_content);
       if (content.drama_trailer_id !== id || content.language !== language) {
         throw new Error("Stored identity does not match the requested document.");
       }
-      if (content.title !== undefined && content.music_template !== undefined) {
-        record({ ...entry, status: "already_canonical" });
+      const canonical = content.title !== undefined && content.music_template !== undefined;
+      ready ??= (await request(`${collection}/${id}`)).is_cdn_data;
+      if (canonical && ready && ["cast", "soundtrack", "category", "sub_category"].every((key) => Object.hasOwn(stored.drama_content, key))) {
+        record({ ...entry, status: "already_current" });
         continue;
       }
-      const { drama_trailer: trailer } = await request(`/v1/drama/trailers/${id}`);
-      const songId = trailer.soundtrack.song_id;
-      if (!songId) throw new Error("No registered soundtrack; review manually.");
-      const { song } = await request(`/v1/songs/${encodeURIComponent(songId)}`);
-      const { person } = await request(`/v1/people/${encodeURIComponent(song.people_id)}`);
-      const artist = person.en_info.nickname?.trim() || person.th_info.nickname?.trim();
-      const { title_th, title_en } = trailer;
-      const songName = song.song_name?.trim();
-      if (![title_th, title_en, songName, artist].every((value) => value?.trim() && !/[\r\n]/u.test(value))) {
-        throw new Error("Missing or multiline title, song name, or artist credit; review manually.");
-      }
-      const credit = `🎵 ${songName} — ${artist}`;
-      const music_template = `🎬 ${title_th}\n${title_en}\n\n${credit}`;
-      const title = language === "th" ? title_th : title_en;
-      const englishFirst = `🎬 ${title_en}\n${title_th}\n\n`;
-      const footers = [music_template, `${englishFirst}${credit}`];
-      // This translated credit was verified on the audited legacy English object.
-      if (id === "the-day-no-one-sees-us" && language === "en" && songId === "tham-yang-wai-pai-tor" && artist === "THAM") {
-        footers.push(`${englishFirst}🎵 Still Going... Moving Forward — THAM`);
-      }
-      const long = stripVerifiedFooter(content.long_story, footers);
-      const short = stripVerifiedFooter(content.short_story, footers);
-      const next = {
-        ...content, title, music_template, long_story: long.narrative, short_story: short.narrative,
-      };
-      entry = {
-        ...entry, object_key: stored.meta.object_key, write_etag: stored.meta.write_etag,
-        title_source: "/v1/drama/trailers", song_id: songId, people_id: song.people_id,
-        title, music_template, removed_footers: { long_story: long.removed, short_story: short.removed },
-        narratives: {
-          long_story: { before: content.long_story.length, after: next.long_story.length },
-          short_story: { before: content.short_story.length, after: next.short_story.length },
-        },
-      };
+      const { next, details } = canonical ? { next: content, details: {} } : await canonicalize(id, language, content, request);
+      entry = { ...entry, ...details };
+      entry = { ...entry, object_key: stored.meta.object_key, write_etag: stored.meta.write_etag };
       const draft = await request(`${collection}/${language}?validate_only=true`, { method: "POST", body: next });
       if (!draft.valid || draft.object_key !== stored.meta.object_key) throw new Error("Draft validation did not confirm the existing key.");
       if (!apply) {
@@ -82,7 +58,8 @@ export async function migrateDramaContent(id, request, { apply = false, report =
       if (!stored.meta.write_etag) throw new Error("Missing write ETag.");
       const saved = await request(path, { method: "PUT", body: next, etag: stored.meta.write_etag });
       const verified = await request(path);
-      if (!isDeepStrictEqual(verified.drama_content, next) ||
+      if (!isDeepStrictEqual(editableDramaContent(verified.drama_content), next) ||
+          !["cast", "soundtrack", "category", "sub_category"].every((key) => Object.hasOwn(verified.drama_content, key)) ||
           verified.meta.write_etag !== saved.meta.write_etag || verified.meta.object_key !== stored.meta.object_key) {
         throw new Error("Write read-back differs; review the current record.");
       }
@@ -90,14 +67,60 @@ export async function migrateDramaContent(id, request, { apply = false, report =
         record({ ...entry, status: "failed", reason: "JSON was migrated and verified; review story.txt synchronization.", story_text: saved.story_text });
         continue;
       }
-      record({ ...entry, status: "migrated", story_text: saved.story_text });
+      if (["image", "video"].some((kind) => !["generated", "not_modified"].includes(saved.assets?.[kind]?.status))) {
+        record({ ...entry, status: "failed", reason: "JSON was migrated and verified; review media metadata synchronization.", assets: saved.assets });
+        continue;
+      }
+      record({ ...entry, status: "migrated", story_text: saved.story_text, assets: saved.assets });
     } catch (error) {
       const status = error.status === 409 ? "conflict"
         : error.status === 404 || error.status === 400 || !apply ? "skipped" : "failed";
       record({ ...entry, status, reason: error.message });
     }
   }
+  if (apply && results.every(({ status }) => ["already_current", "migrated"].includes(status))) {
+    const verified = await request(`${collection}/${id}`);
+    if (!verified.is_cdn_data || !verified.assets?.image?.exists || !verified.assets?.video?.exists) {
+      record({ status: "failed", reason: "The bilingual read did not verify the complete CDN data set." });
+    }
+  }
   return results;
+}
+
+async function canonicalize(id, language, content, request) {
+  const { drama_trailer: trailer } = await request(`/v1/drama/trailers/${id}`);
+  const songId = trailer.soundtrack.song_id;
+  if (!songId) throw new Error("No registered soundtrack; review manually.");
+  const { song } = await request(`/v1/songs/${encodeURIComponent(songId)}`);
+  const { person } = await request(`/v1/people/${encodeURIComponent(song.people_id)}`);
+  const artist = person.en_info.nickname?.trim() || person.th_info.nickname?.trim();
+  const { title_th, title_en } = trailer;
+  const songName = song.song_name?.trim();
+  if (![title_th, title_en, songName, artist].every((value) => value?.trim() && !/[\r\n]/u.test(value))) {
+    throw new Error("Missing or multiline title, song name, or artist credit; review manually.");
+  }
+  const credit = `🎵 ${songName} — ${artist}`;
+  const music_template = `🎬 ${title_th}\n${title_en}\n\n${credit}`;
+  const title = language === "th" ? title_th : title_en;
+  const englishFirst = `🎬 ${title_en}\n${title_th}\n\n`;
+  const footers = [music_template, `${englishFirst}${credit}`];
+  // This translated credit was verified on the audited legacy English object.
+  if (id === "the-day-no-one-sees-us" && language === "en" && songId === "tham-yang-wai-pai-tor" && artist === "THAM") {
+    footers.push(`${englishFirst}🎵 Still Going... Moving Forward — THAM`);
+  }
+  const long = stripVerifiedFooter(content.long_story, footers);
+  const short = stripVerifiedFooter(content.short_story, footers);
+  return {
+    next: { ...content, title, music_template, long_story: long.narrative, short_story: short.narrative },
+    details: {
+      title_source: "/v1/drama/trailers", song_id: songId, people_id: song.people_id,
+      title, music_template, removed_footers: { long_story: long.removed, short_story: short.removed },
+      narratives: {
+        long_story: { before: content.long_story.length, after: long.narrative.length },
+        short_story: { before: content.short_story.length, after: short.narrative.length },
+      },
+    },
+  };
 }
 
 async function main() {
@@ -129,7 +152,7 @@ async function main() {
   };
   for (const id of new Set(values.trailer)) {
     const results = await migrateDramaContent(id, request, { apply: values.apply, report: (row) => console.log(JSON.stringify(row)) });
-    if (results.some(({ status }) => !["ready", "migrated", "already_canonical"].includes(status))) process.exitCode = 1;
+    if (results.some(({ status }) => !["ready", "migrated", "already_current"].includes(status))) process.exitCode = 1;
   }
 }
 
