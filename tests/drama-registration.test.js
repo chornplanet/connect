@@ -26,18 +26,24 @@ it("preflights both documents, preserves a verified success, and retries only th
       events.push(`create ${language}`);
       if (language === "en" && failEnglish) throw new Error("English write failed");
       expect(records.has(language)).toBe(false);
-      records.set(language, { drama_content: input, meta: { object_key, etag: language, deleted_at: null, parent_deleted_at: null } });
+      const record = { drama_content: input, meta: { object_key, etag: language, deleted_at: null, parent_deleted_at: null } };
+      records.set(language, record);
+      return {
+        ...record,
+        story_text: { status: records.size === 2 ? "generated" : "pending" },
+      };
     }
     return records.get(language);
   };
   const report = (message) => messages.push(message);
   await expect(registerDramaContents(th, en, request, report)).rejects.toThrow("English write failed");
   expect(events).toEqual(["validate th", "validate en", "create th", "create en"]);
-  expect(messages).toEqual([expect.stringMatching(/^th: created and verified/), expect.stringMatching(/^en: failed/)]);
+  expect(messages).toEqual(["story.txt: pending", expect.stringMatching(/^th: created and verified/), expect.stringMatching(/^en: failed/)]);
   expect([...records.keys()]).toEqual(["th"]);
   failEnglish = false;
   events.length = 0;
   await registerDramaContents(th, en, request, report);
   expect(events).toEqual(["validate th", "validate en", "create en"]);
+  expect(messages).toContain("story.txt: generated");
   expect(messages).toContain("Bilingual content is complete.");
 });

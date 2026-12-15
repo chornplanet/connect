@@ -2,7 +2,7 @@ import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "2.2.0" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "2.3.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),
@@ -20,7 +20,7 @@ export const connectInstructions = [
 export function capabilityGuide(domain?: CapabilityDomain) {
   return {
     server: connectServerInfo,
-    api_version: "2.1.0",
+    api_version: "2.2.0",
     schema_version: connectServerInfo.version,
     instructions: connectInstructions,
     relationships: {
@@ -41,7 +41,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         publication: "Use is_youtube, is_tiktok, and is_web to record known publication. Changing status or flags does not post to any channel.",
       },
       drama_content_contract: {
-        storage: "Cloudflare R2 JSON; D1 supplies trailer and soundtrack master data only.",
+        storage: "Cloudflare R2 stores JSON and the derived story.txt; D1 supplies trailer and soundtrack master data.",
         object_key: "drama/life-story-{trailer.year + 543}/{drama_trailer_id}/{language}.json",
         identity: ["drama_trailer_id", "language"],
         uniqueness: "The identity is immutable and reserved even after soft deletion. Restore the existing record.",
@@ -55,6 +55,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         hashtags: "Each tag starts with # and has no whitespace. tags_mandatory must contain #ChornPlanetDrama. Keep the approved soundtrack artist hashtag in the applicable sets. publication_tags.website uses unique(tags + tags_mandatory); short_video uses unique(tags_short + tags_mandatory) and must contain exactly five tags. First occurrence wins; stories keep their original text and attribution.",
         concurrency: "Read meta.write_etag, then send it as MCP etag or REST If-Match. meta.etag is the underlying R2 ETag.",
         completeness: "Register Thai and English independently, then call get_bilingual_drama_content. Only two active, valid documents are complete. On partial failure keep verified successes and retry only the missing language after review.",
+        story_text: "Content writes report generated, pending, or failed for the private sibling story.txt. It requires both active language documents and an active soundtrack and artist. Pending or failed does not undo the JSON write. To retry after review, use the current write ETag and re-submit unchanged content.",
         lifecycle: "Delete sets R2 object metadata; normal reads omit it and the language remains reserved. Read with include_deleted=true to restore. Parent soft deletion hides both languages without changing their objects.",
         limitations: "Full-text search is retired. List and statistics use bounded R2 metadata scans; list by trailer for a narrower scope. Two language writes are not atomic.",
       },

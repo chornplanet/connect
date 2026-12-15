@@ -826,7 +826,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI is `2.1.0`; the MCP server and capability schema are `2.2.0`.
+REST/OpenAPI is `2.2.0`; the MCP server and capability schema are `2.3.0`.
 
 | REST | MCP |
 | --- | --- |
@@ -890,9 +890,7 @@ restore; deletion remains available for a hidden child.
 
 Bilingual GET returns `availability.th`, `availability.en`, `documents.th`,
 `documents.en`, and `complete`. Only two valid, active documents are
-complete. Writes are per language. On partial failure keep successful
-documents, stop the batch, and retry only the failed language after checking
-what persisted.
+complete. This describes JSON availability; it does not verify `story.txt`.
 
 List accepts `drama_trailer_id`, `language`, `include_deleted`, `page`, `limit`,
 `sort=drama_trailer_id|language|uploaded_at`, and `order=asc|desc`, and returns
@@ -902,6 +900,87 @@ trailer data; list downloads only the requested page. If the scan limit is
 reached, list by trailer. Statistics measure coverage of active trailers from
 object metadata and do not revalidate every JSON body. Full-text search is
 retired: REST `/search` returns `410`, and MCP no longer advertises it.
+
+### Derived `story.txt`
+
+Connect stores the following objects in the same private `R2_DATA_BUCKET`:
+
+```text
+drama/life-story-{trailer.year + 543}/{drama_trailer_id}/th.json
+drama/life-story-{trailer.year + 543}/{drama_trailer_id}/en.json
+drama/life-story-{trailer.year + 543}/{drama_trailer_id}/story.txt
+```
+
+`story.txt` is generated automatically when both language documents are
+active and the trailer has an active catalog song with an active artist.
+Either language can be created first. The file uses UTF-8 without a BOM, LF
+line endings, `Content-Type: text/plain; charset=utf-8`, and
+`Content-Language: th`. It has a final LF:
+
+```text
+title:
+{title_th}
+
+story:
+
+{Thai long_story}
+
+🎬 {title_th}
+{title_en}
+
+🎵 {song_name} — {artist nickname}
+
+tags:
+{Thai website hashtags separated by single spaces}
+```
+
+The titles come from the D1 Drama Trailer. The song name comes from Songs;
+the artist credit uses the linked People record’s English nickname, falling
+back to its Thai nickname. Author `long_story` as narrative. When a stored
+narrative already has a `title:` / `story:` header or an identifiable
+publication footer, Connect replaces that formatting in the text file.
+It preserves internal paragraph breaks, normalizes line endings, and keeps
+the source JSON intact. Hashtags are the first occurrence of each entry in
+Thai `tags` followed by `tags_mandatory`. Quote, short story, pinned comment,
+and `tags_short` are excluded.
+
+The per-trailer write coordinator synchronizes the file on content create,
+update, delete and restore, and on trailer title/soundtrack changes, delete
+and restore. It removes the file if either content document or the trailer
+is deleted, or if synchronization finds a missing soundtrack. Trailer
+writes keep their existing response; story failures are logged. After a
+direct Song or People edit, re-save either language document to refresh its
+soundtrack credit.
+
+Content write responses add `data.story_text`; GET, list and validation-only
+responses retain their existing shape. HTTP `201` or `200` confirms the
+language JSON write; check the separate story result:
+
+| `story_text.status` | Meaning |
+| --- | --- |
+| `generated` | The file was written and read back. `etag` and `size_bytes` describe the verified R2 object. |
+| `pending` | A dependency is missing or inactive; `missing` identifies `th`, `en`, `soundtrack`, or `trailer`. |
+| `failed` | The JSON write succeeded, but the file could not be synchronized. `error` contains a code and message. An earlier copy may still exist. |
+
+`object_key` identifies the derived object when its path can be resolved.
+For `failed`, review the current JSON and retry a `PUT` with that document
+and its latest `meta.write_etag`. A duplicate `POST` still returns `409`.
+Replaying `PUT` with the same document and a fresh validator writes the same
+story bytes to the same key.
+
+Local example (set `API_TOKEN` securely and use canonical JSON files):
+
+```sh
+base=http://127.0.0.1:8787/v1/drama/contents
+curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" \
+  -H 'Content-Type: application/json' --data-binary @th.json "$base/th"
+curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" \
+  -H 'Content-Type: application/json' --data-binary @en.json "$base/en"
+# Retry after reading and reviewing the current document and its quoted ETag.
+curl --fail-with-body -X PUT -H "Authorization: Bearer $API_TOKEN" \
+  -H "If-Match: $WRITE_ETAG" -H 'Content-Type: application/json' \
+  --data-binary @th.json "$base/$DRAMA_TRAILER_ID/th"
+```
 
 ### Migration, registration, and legacy cutover
 
@@ -930,8 +1009,10 @@ pass `https://connect.chornplanet.com` as the third argument. The script
 preflights both documents and reads any existing objects before creating
 either language. It reports verified identical documents, stops on any
 difference or failed write, compares every field after creation, and reports
-each key and ETag. The parent site's legacy reader and published files remain
-in place until a separately verified site cutover.
+each JSON key and ETag plus the story status returned by new writes. A run
+that only finds existing JSON does not regenerate `story.txt`. The parent
+site's legacy reader and published files remain in place until a separately
+verified site cutover.
 
 ## People migrations
 
@@ -985,7 +1066,9 @@ migrations and activate normalized keys, then exercise auth, MCP, CRUD, search,
 statistics, the change feed, and sync. Storage is isolated per test file.
 Drama Contents tests cover the removal migration, configured bucket, exact
 Unicode read-back, bilingual availability, ETag conflicts, lifecycle, and
-shared REST/MCP operations.
+shared REST/MCP operations. Story tests cover both submission orders,
+formatted-story normalization, concurrent writes, exact R2 bytes and
+metadata, lifecycle synchronization, and retry after a partial failure.
 
 The `2.0.0` release passed TypeScript checks, all 124 tests, the local
 migration and HTTP checks, and the Worker dry-run build. In production on

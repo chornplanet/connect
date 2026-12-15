@@ -46,13 +46,20 @@ export async function registerDramaContents(th, en, request, report = console.lo
     for (const item of plan) {
       current = item;
       if (item.status !== "pending") continue;
-      const created = await request(`${collection}/${item.language}`, 201, item.input);
+      const { story_text, ...created } = await request(`${collection}/${item.language}`, 201, item.input);
       item.status = "created; read-back pending";
       const persisted = await request(item.path, 200);
       verify(item, persisted);
       if (!isDeepStrictEqual(created, persisted)) throw new RegistrationError("Create and read-back responses differ.");
       item.status = "created and verified";
       item.etag = persisted.meta.etag;
+      if (story_text) {
+        report(`story.txt: ${story_text.status}${story_text.object_key ? ` — ${story_text.object_key}` : ""}`);
+        if (story_text.status === "failed") {
+          current = undefined;
+          throw new RegistrationError("JSON was saved and verified, but story.txt synchronization failed. Re-submit the verified content with its current If-Match ETag after review.");
+        }
+      }
     }
 
     current = undefined;

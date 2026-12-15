@@ -50,7 +50,8 @@ describe("R2 Drama Contents", () => {
     const response = await api("/v1/drama/drama_contents/th", jsonBody(th));
     expect(response.status).toBe(201);
     expect(response.headers.get("Location")).toBe(`${base}/${id}/th`);
-    const { data } = await response.json<z.infer<typeof dramaContentResult>>();
+    const { data: { story_text, ...data } } = await response.json<z.infer<typeof dramaContentResult>>();
+    expect(story_text).toMatchObject({ status: "pending", missing: ["en"] });
     const saved = await env.DRAMA_CONTENT_BUCKET!.get(key);
     expect(await saved?.text()).toBe(`${JSON.stringify(th, null, 2)}\n`);
     expect(saved?.httpMetadata?.contentType).toBe("application/json; charset=utf-8");
