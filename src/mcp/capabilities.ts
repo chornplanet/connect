@@ -33,7 +33,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
       drama_contract: {
         create: z.toJSONSchema(dramaTrailerInput, { io: "input" }),
         patch: z.toJSONSchema(dramaTrailerPatch, { io: "input" }),
-        data_path: "D1 derives the Thai and English paths from the trailer year plus 543 and its immutable ID. Omit data_path in writes; use Drama Contents reads to check availability.",
+        data_path: "D1 derives th, en, and story paths from the trailer year plus 543 and its immutable ID. Omit data_path in writes. Paths are destinations, not availability indicators.",
         examples: [
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },

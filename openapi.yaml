@@ -250,11 +250,12 @@ components:
               type: object
               readOnly: true
               additionalProperties: false
-              required: [th, en]
+              required: [th, en, story]
               description: Calculated using the trailer year plus 543. These paths do not indicate whether the objects exist.
               properties:
                 th: { type: string, example: /drama/life-story-2569/the-day-no-one-sees-us/th.json }
                 en: { type: string, example: /drama/life-story-2569/the-day-no-one-sees-us/en.json }
+                story: { type: string, example: /drama/life-story-2569/the-day-no-one-sees-us/story.txt }
         meta:
           type: object
           required: [version, created_at, updated_at, deleted_at]
@@ -1866,6 +1867,12 @@ paths:
       summary: Restore a trailer using its current version
       parameters: *songVersionParameters
       responses: *dramaMutationResponses
+  /v1/drama_trailers: *dramaCollection
+  /v1/drama_trailers/search: *dramaSearch
+  /v1/drama_trailers/statistics: *dramaStatistics
+  /v1/drama_trailers/check-duplicate: *dramaCheckDuplicate
+  /v1/drama_trailers/{drama_trailer_id}: *dramaItem
+  /v1/drama_trailers/{drama_trailer_id}/restore: *dramaRestore
   /api/drama/trailers: *dramaCollection
   /api/drama/trailers/search: *dramaSearch
   /api/drama/trailers/statistics: *dramaStatistics

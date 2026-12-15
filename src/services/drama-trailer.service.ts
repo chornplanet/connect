@@ -11,7 +11,7 @@ import {
 import { getSong } from "./song.service";
 
 type Operation = "create" | "update" | "delete" | "restore";
-export type DramaTrailerDataPath = { th: string; en: string };
+export type DramaTrailerDataPath = { th: string; en: string; story: string };
 type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath };
 type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack" | "data_path";
 type Flag = "is_youtube" | "is_tiktok" | "is_web";

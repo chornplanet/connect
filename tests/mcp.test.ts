@@ -630,6 +630,7 @@ describe("People MCP", () => {
         data_path: {
           th: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/th.json`,
           en: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/en.json`,
+          story: `/drama/life-story-2569/${drama_trailer.drama_trailer_id}/story.txt`,
         },
       },
       meta: { version: 1 },

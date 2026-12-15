@@ -88,7 +88,7 @@ export const dramaTrailerRecord = z.strictObject({
   drama_trailer: fields.extend({
     ...dramaTrailerIdInput.shape,
     id: z.number().int().positive().describe("Numeric ID assigned by D1."),
-    data_path: z.strictObject({ th: z.string(), en: z.string() })
+    data_path: z.strictObject({ th: z.string(), en: z.string(), story: z.string() })
       .describe("Read-only paths for the two R2 documents, based on the trailer year plus 543. A path does not indicate that content exists."),
     is_youtube: z.boolean(),
     is_tiktok: z.boolean(),

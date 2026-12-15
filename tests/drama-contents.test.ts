@@ -182,6 +182,10 @@ describe("R2 Drama Contents", () => {
     const { data } = await (await api(`${base}/${id}/th`)).json<z.infer<typeof dramaContentResult>>();
     expect(data.meta.object_key).toBe(`drama/life-story-${year + 543}/${id}/th.json`);
     const trailer = await (await api(`/v1/drama/trailers/${id}`)).json<{ data: z.infer<typeof dramaTrailerRecord> }>();
-    expect(trailer.data.drama_trailer.data_path.th).toBe(`/${data.meta.object_key}`);
+    expect(trailer.data.drama_trailer.data_path).toEqual({
+      th: `/${data.meta.object_key}`,
+      en: `/drama/life-story-${year + 543}/${id}/en.json`,
+      story: `/drama/life-story-${year + 543}/${id}/story.txt`,
+    });
   });
 });

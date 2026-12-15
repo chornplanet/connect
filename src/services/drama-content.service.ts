@@ -142,7 +142,9 @@ export async function syncDramaStoryText(
   try {
     const identity = { drama_trailer_id, language: "th" } as const;
     const thKey = objectKey(parent, identity);
-    const key = `${thKey.slice(0, thKey.lastIndexOf("/") + 1)}story.txt`;
+    const storyPath = parent.data_path.story;
+    if (storyPath !== `/${thKey.slice(0, thKey.lastIndexOf("/") + 1)}story.txt`) throw integrityError();
+    const key = storyPath.slice(1);
     const storage = bucket(env);
     result.object_key = key;
 

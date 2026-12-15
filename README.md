@@ -643,8 +643,8 @@ contains aggregate counts.
 
 ### REST and MCP
 
-REST paths below are relative to `/v1/drama/trailers`; `/api/drama/trailers`
-continues to serve the same contract. MCP uses `/mcp` and the existing
+REST paths below are relative to `/v1/drama/trailers`; `/v1/drama_trailers`
+and `/api/drama/trailers` serve the same contract. MCP uses `/mcp` and the existing
 `people:read` / `people:write` scopes.
 
 | REST | MCP | Behavior |
@@ -775,10 +775,12 @@ direct bucket access private. Clients need only the existing REST or MCP credent
 Keys have the form `drama/life-story-{year + 543}/{drama_trailer_id}/{language}.json`
 using the trailer's registered Gregorian year. For example,
 `drama/life-story-2569/the-day-no-one-sees-us/th.json`. Migration `0009`
-adds `drama_trailers.data_path`, a generated JSON field returned as `{ th, en }`
-in REST and MCP trailer records. The paths include a leading `/` and are calculated
+adds `drama_trailers.data_path`, a generated JSON field. Migration `0010`
+extends it to `{ th, en, story }` in REST and MCP trailer records. `story`
+points to `story.txt` in the same directory. The paths include a leading `/` and are calculated
 for existing and new trailers. Omit `data_path` in create and update requests.
-A path is a destination; check Drama Contents to verify that a document exists.
+A path is a destination, not evidence that its object exists. Apply migration
+`0010` before deploying the Worker version that uses the new story path.
 Trailer year changes are rejected while either language object exists, including
 a soft-deleted object. A per-trailer Durable Object serializes these operations
 with content writes; it stores no publication data. When releasing `2.1.0` on a
