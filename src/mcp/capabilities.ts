@@ -20,7 +20,7 @@ export const connectInstructions = [
 export function capabilityGuide(domain?: CapabilityDomain) {
   return {
     server: connectServerInfo,
-    api_version: "2.4.0",
+    api_version: "2.5.0",
     schema_version: connectServerInfo.version,
     instructions: connectInstructions,
     relationships: {

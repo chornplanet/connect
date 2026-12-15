@@ -1,10 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import { ApiError, isApiError } from "../lib/errors";
 import type { DramaContent, DramaContentIdentity } from "../schemas/drama-content.schema";
+import type { DramaPageDocument, DramaPageIdentity } from "../schemas/drama-page.schema";
 import type { AppEnv } from "../types/env";
 import {
   changeDramaContent, createDramaContent, hasDramaContent, syncDramaTrailerContentLifecycle, type ContentChange,
 } from "./drama-content.service";
+import {
+  changeDramaPageContent, createDramaPageContent, verifyDramaPageReadiness, type DramaPageContentChange,
+} from "./drama-page-content.service";
+import { changeDramaPage } from "./drama-page.service";
 import { changeDramaTrailer, getDramaTrailer } from "./drama-trailer.service";
 
 type TrailerChange = Parameters<typeof changeDramaTrailer>[3];
@@ -39,6 +44,19 @@ export class DramaWrites extends DurableObject<AppEnv> {
     return this.run(() => changeDramaContent(this.env, identity, etag, change));
   }
 
+  createPageContent(identity: DramaPageIdentity, document: DramaPageDocument) {
+    return this.run(() => createDramaPageContent(this.env, identity, document));
+  }
+
+  changePageContent(identity: DramaPageIdentity, etag: string, change: DramaPageContentChange) {
+    return this.run(() => changeDramaPageContent(this.env, identity, etag, change));
+  }
+
+  changePage(id: string, version: number, operation: "delete" | "restore") {
+    return this.run(() => changeDramaPage(this.env.DB, id, version, operation,
+      (record) => verifyDramaPageReadiness(this.env, record)));
+  }
+
   changeTrailer(id: string, version: number, change: TrailerChange) {
     return this.run(async () => {
       if (change.operation === "update" && change.patch.year !== undefined) {
@@ -65,6 +83,13 @@ export function dramaWriter(env: AppEnv, id: string) {
     throw new ApiError(503, "DRAMA_CONTENT_STORAGE_UNAVAILABLE", "Drama write coordination is not configured.");
   }
   return env.DRAMA_WRITES.getByName(id);
+}
+
+export function dramaPageWriter(env: AppEnv, id: string) {
+  if (!env.DRAMA_WRITES) {
+    throw new ApiError(503, "DRAMA_PAGE_STORAGE_UNAVAILABLE", "Drama write coordination is not configured.");
+  }
+  return env.DRAMA_WRITES.getByName(`page:${id}`);
 }
 
 export async function unwrapDramaWrite<T>(result: Promise<WriteResult<T>>) {

@@ -1,9 +1,9 @@
 # Chorn Planet Connect
 
-Cloudflare Worker for Chorn Planet People, Songs, Drama Trailers, and Drama Contents.
+Cloudflare Worker for Chorn Planet People, Songs, Drama Pages, Drama Trailers, and Drama Contents.
 
-D1 is the source of truth for People, Songs, and Drama Trailers. R2 is the source
-of truth for Drama Contents JSON. Applications use REST and AI clients use domain-specific MCP endpoints;
+D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
+R2 is the source of truth for Drama Page and Drama Contents JSON. Applications use REST and AI clients use domain-specific MCP endpoints;
 both use the same validation and services. People mutations feed cursor-based
 synchronization; Songs and Drama Trailers keep their atomic audit history in D1.
 
@@ -864,7 +864,7 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI is `2.4.0`; the MCP server and capability schema are `2.5.0`.
+REST/OpenAPI, the MCP server, and the capability schema are `2.5.0`.
 Creation clients must now supply `title` and `music_template`.
 
 | REST | MCP |
@@ -1098,6 +1098,61 @@ each JSON key and ETag plus the story status returned by new writes. A run
 that only finds existing JSON does not regenerate `story.txt`. The parent
 site's legacy reader and published files remain in place until a separately
 verified site cutover.
+
+## Drama Pages
+
+`/v1/drama` manages localized landing-page documents. Apply migration `0012`
+before running a Worker that serves these routes. D1 holds the registry with an
+auto-incrementing `id`, an immutable `drama_id`, and generated `data_path` values
+such as `/drama/the-world-of-drama/en.json`. The JSON documents live in the
+private `R2_DATA_BUCKET`, at keys like `drama/the-world-of-drama/en.json`
+without a leading slash. This API is REST-only and uses the usual bearer token.
+
+| Method and path (relative to `/v1/drama`) | Behavior |
+| --- | --- |
+| `POST /` | Register `{ "drama_id": "the-world-of-drama" }`; returns `201` and the registry version. |
+| `GET /` | List registry records; accepts `page`, `limit`, `sort=id\|drama_id\|created_at\|updated_at`, `order=asc\|desc`, `is_cdn`, and `include_deleted`. |
+| `GET /{drama_id}` | Read the registry record (`data.drama`) and version (`data.meta.version`). |
+| `DELETE /{drama_id}` | Soft-delete the registry record, hiding its documents without changing them. |
+| `POST /{drama_id}/restore` | Restore the registry record and recheck both documents. |
+| `POST /{drama_id}/{language}` | Create one document for an active registry record. Returns `201`; a duplicate, including a soft-deleted document, returns `409`. |
+| `GET /{drama_id}/{language}` | Read the stored JSON (`data.document`) and its current write ETag (`data.meta.write_etag`). |
+| `PUT` or `PATCH /{drama_id}/{language}` | Replace the complete document, or update supplied top-level fields. Supplied nested objects and arrays replace their previous values. |
+| `DELETE /{drama_id}/{language}` | Mark the document deleted in R2 metadata, retaining its bytes and identity. |
+| `POST /{drama_id}/{language}/restore` | Restore the document for an active registry record. |
+
+Registry delete and restore require the current version in `If-Match` or
+`?version=`. The registry ID and paths cannot be edited. Document updates,
+deletes, and restores require the exact quoted `If-Match` from a document
+response. Both item GETs support `include_deleted=true`. A hidden document
+can still be deleted with its current write ETag. Documents accept exact `en`
+or `th`, immutable payload identities matching the URL, and the strict
+metadata and hero shape in [OpenAPI](./openapi.yaml).
+
+`is_cdn` defaults to `false` and becomes `true` after Connect verifies both
+active language documents for an active page. Deletes clear it and restores
+recheck it. Document writes return the flag as `data.is_cdn`. Readiness does
+not change the registry version. Use Connect for writes so it can keep this
+flag current. If a write returns a readiness error, read back the document
+and registry before retrying. A duplicate POST can recheck readiness without
+overwriting the object; edits should use the current ETag.
+
+After applying local migrations and starting `pnpm dev`, the requested
+English and Thai payloads can be submitted from this repository:
+
+```sh
+base=http://127.0.0.1:8787/v1/drama
+curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"drama_id":"the-world-of-drama"}' "$base"
+for language in en th; do
+  curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary "@tests/fixtures/drama-page-the-world-of-drama.$language.json" \
+    "$base/the-world-of-drama/$language"
+done
+curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" "$base/the-world-of-drama"
+```
 
 ## People migrations
 

@@ -11,9 +11,10 @@ const contentMigration = laterMigrations.find(({ name }) => name === "0007_drama
 const dataPathMigration = laterMigrations.find(({ name }) => name === "0009_drama_trailer_data_path.sql");
 const storyPathMigration = laterMigrations.find(({ name }) => name === "0010_drama_trailer_story_path.sql");
 const cdnMigration = laterMigrations.find(({ name }) => name === "0011_drama_cdn_content.sql");
+const pageMigration = laterMigrations.find(({ name }) => name === "0012_drama.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration) {
-  throw new Error("Expected People and Drama migrations through 0011.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration) {
+  throw new Error("Expected People and Drama migrations through 0012.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows

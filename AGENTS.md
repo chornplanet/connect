@@ -17,6 +17,7 @@
 - Songs reference `population.people_id`. Create and change songs through REST or MCP so D1 records each version in `song_change_log`.
 - Drama Trailers reference existing Drama cast and catalog songs. Write through REST or MCP to keep cast order, versions, and `drama_trailer_change_log` consistent.
 - Treat `story.txt` as a derived R2 object. Generate it through the per-trailer coordinator from the saved Thai `title`, `long_story`, `music_template`, and website hashtags (`tags` plus `tags_mandatory`). English writes are independent. Verify the template against D1 when a soundtrack is selected. Preserve `data_path`, keep legacy JSON readable, and upgrade it only through a reviewed ETag-guarded write. Check `story_text.status` before reporting the file as saved.
+- Drama Pages (`/v1/drama`) use D1 for the registry and R2 for the page documents. Use REST for writes so `is_cdn` is true only for an active page with both verified, active Thai and English documents.
 
 ## AI integrations
 
