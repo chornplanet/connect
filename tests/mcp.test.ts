@@ -444,7 +444,7 @@ describe("People MCP", () => {
       const drama = await discover({ domain: "drama" }, credential);
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.4.0", schema_version: "2.5.0",
+        api_version: "2.5.0", schema_version: "2.5.0",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {

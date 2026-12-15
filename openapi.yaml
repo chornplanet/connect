@@ -1,10 +1,10 @@
 openapi: 3.0.3
 info:
   title: Chorn Planet Connect API
-  version: 2.4.0
+  version: 2.5.0
   description: |
-    Cloudflare D1 is the source of truth for People, Songs, and Drama Trailers.
-    Cloudflare R2 is the source of truth for Drama Contents JSON and stores
+    Cloudflare D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
+    Cloudflare R2 is the source of truth for Drama Page and Drama Contents JSON and stores
     the generated siblings story.txt, image.json, and video.json. Both storage systems support guarded
     writes and soft deletes for source records.
 
@@ -22,6 +22,7 @@ tags:
   - name: Songs
   - name: Drama Trailers
   - name: Drama Contents
+  - name: Drama Pages
 components:
   responses:
     DramaTrailerResult:
@@ -32,6 +33,12 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/DramaTrailerResult" }
+    DramaPageResult:
+      description: Drama Page registry record and lifecycle metadata.
+      headers: *dramaTrailerHeaders
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/DramaPageResult" }
     SongResult:
       description: Song and its record metadata.
       headers:
@@ -60,6 +67,11 @@ components:
       type: http
       scheme: bearer
   parameters:
+    DramaPageId:
+      name: drama_id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/DramaPageId" }
     DramaTrailerId:
       name: drama_trailer_id
       in: path
@@ -112,6 +124,133 @@ components:
         type: integer
         minimum: 1
   schemas:
+    DramaPageId:
+      type: string
+      minLength: 3
+      maxLength: 120
+      pattern: '^(?!(?:contents|trailers|drama_contents|restore|search|statistics|check-duplicate)$|life-story-)[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])'
+      example: the-world-of-drama
+    DramaPageCreate:
+      type: object
+      additionalProperties: false
+      required: [drama_id]
+      properties:
+        drama_id: { $ref: "#/components/schemas/DramaPageId" }
+    DramaPageRecord:
+      type: object
+      required: [drama, meta]
+      properties:
+        drama:
+          type: object
+          required: [id, drama_id, data_path, is_cdn]
+          properties:
+            id: { type: integer, minimum: 1, readOnly: true }
+            drama_id: { $ref: "#/components/schemas/DramaPageId" }
+            data_path:
+              type: object
+              readOnly: true
+              required: [th, en]
+              properties:
+                th: { type: string, example: /drama/the-world-of-drama/th.json }
+                en: { type: string, example: /drama/the-world-of-drama/en.json }
+            is_cdn: &dramaPageReadiness
+              type: boolean
+              readOnly: true
+              description: True when the registry row and both verified language documents are active.
+        meta:
+          type: object
+          required: [version, created_at, updated_at, deleted_at]
+          properties:
+            version: { type: integer, minimum: 1 }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            deleted_at: { type: string, format: date-time, nullable: true }
+    DramaPageResult:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/DramaPageRecord" }
+    DramaPageList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/DramaPageRecord" }
+        pagination: { $ref: "#/components/schemas/Pagination" }
+    DramaPageTitleAndDescription:
+      type: object
+      additionalProperties: false
+      required: [title, description]
+      properties:
+        title: &dramaPageTitle { type: string, minLength: 1, maxLength: 300, description: Nonblank text. }
+        description: &dramaPageDescription { type: string, minLength: 1, maxLength: 2000, description: Nonblank text. }
+    DramaPageCta:
+      type: object
+      additionalProperties: false
+      required: [label, href]
+      properties:
+        label: &dramaPageLabel { type: string, minLength: 1, maxLength: 200, description: Nonblank text. }
+        href:
+          type: string
+          maxLength: 2048
+          description: A nonempty fragment, site-relative path starting with a single slash, or an HTTP(S) URL.
+          example: "#drama"
+    DramaPageHero:
+      type: object
+      additionalProperties: false
+      required: [eyebrow, headline, paragraph, soft_texts, primary_cta, secondary_cta]
+      properties:
+        eyebrow: *dramaPageLabel
+        headline: *dramaPageTitle
+        paragraph: { type: string, minLength: 1, maxLength: 10000, description: Nonblank text. }
+        soft_texts:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items: { $ref: "#/components/schemas/DramaPageTitleAndDescription" }
+        primary_cta: { $ref: "#/components/schemas/DramaPageCta" }
+        secondary_cta: { $ref: "#/components/schemas/DramaPageCta" }
+    DramaPageDocumentPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties: &dramaPageEditable
+        page_title: *dramaPageTitle
+        page_description: *dramaPageDescription
+        meta_data: { $ref: "#/components/schemas/DramaPageTitleAndDescription" }
+        hero: { $ref: "#/components/schemas/DramaPageHero" }
+    DramaPageDocument:
+      type: object
+      additionalProperties: false
+      required: [language, drama_id, page_title, page_description, meta_data, hero]
+      properties:
+        language: { $ref: "#/components/schemas/DramaContentLanguage" }
+        drama_id: { $ref: "#/components/schemas/DramaPageId" }
+        <<: *dramaPageEditable
+    DramaPageDocumentResult:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [document, meta]
+          properties:
+            document: { $ref: "#/components/schemas/DramaPageDocument" }
+            meta:
+              type: object
+              required: [object_key, etag, write_etag, size_bytes, uploaded_at, deleted_at, parent_deleted_at]
+              properties:
+                object_key: { type: string, example: drama/the-world-of-drama/en.json }
+                etag: { type: string, description: Underlying R2 ETag. }
+                write_etag: { type: string, description: Quoted validator combining the R2 ETag and upload revision. }
+                size_bytes: { type: integer, minimum: 0 }
+                uploaded_at: { type: string, format: date-time }
+                deleted_at: { type: string, format: date-time, nullable: true }
+                parent_deleted_at: { type: string, format: date-time, nullable: true }
+            is_cdn:
+              <<: *dramaPageReadiness
+              description: Readiness after the document write. Omitted on GET.
     DramaTrailerId:
       type: string
       minLength: 3
@@ -2176,3 +2315,158 @@ paths:
       summary: Restore deleted content for an active trailer
       parameters: *contentWriteParameters
       responses: *dramaContentMutationResponses
+  /v1/drama:
+    get:
+      tags: [Drama Pages]
+      summary: List Drama Page registry records
+      parameters:
+        - *dramaPage
+        - *dramaLimit
+        - *contentDeleted
+        - { name: is_cdn, in: query, schema: { type: boolean } }
+        - { name: sort, in: query, schema: { type: string, enum: [id, drama_id, created_at, updated_at], default: id } }
+        - *dramaOrder
+      responses:
+        "200":
+          description: Page of registry records.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DramaPageList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Drama Pages]
+      summary: Register a Drama Page
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DramaPageCreate" }
+      responses:
+        "201":
+          description: Created registry record with both generated paths and is_cdn false.
+          headers:
+            <<: *dramaTrailerHeaders
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DramaPageResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+  /v1/drama/{drama_id}:
+    parameters:
+      - $ref: "#/components/parameters/DramaPageId"
+    get:
+      tags: [Drama Pages]
+      summary: Read a Drama Page registry record
+      parameters: [*contentDeleted]
+      responses:
+        "200": { $ref: "#/components/responses/DramaPageResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Drama Pages]
+      summary: Soft-delete a registry record and hide its documents
+      parameters: *songVersionParameters
+      responses: &dramaPageLifecycleResponses
+        "200": { $ref: "#/components/responses/DramaPageResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "428": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/drama/{drama_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/DramaPageId"
+    post:
+      tags: [Drama Pages]
+      summary: Restore a registry record and recheck document readiness
+      parameters: *songVersionParameters
+      responses: *dramaPageLifecycleResponses
+  /v1/drama/{drama_id}/{language}:
+    parameters: &dramaPageDocumentParameters
+      - $ref: "#/components/parameters/DramaPageId"
+      - $ref: "#/components/parameters/DramaContentLanguage"
+    get:
+      tags: [Drama Pages]
+      summary: Read a language document and its current write ETag
+      parameters: [*contentDeleted]
+      responses:
+        "200": &dramaPageDocumentResponse
+          description: Drama Page document and R2 metadata. Writes also report is_cdn.
+          headers: &dramaPageDocumentHeaders
+            ETag: { description: Strong write validator; equals meta.write_etag., schema: { type: string } }
+          content: &dramaPageDocumentResponseContent
+            application/json:
+              schema: { $ref: "#/components/schemas/DramaPageDocumentResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Drama Pages]
+      summary: Create a language document for an active Drama Page
+      requestBody: &dramaPageDocumentBody
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DramaPageDocument" }
+      responses:
+        "201":
+          description: Verified new document and the current registry readiness.
+          headers:
+            <<: *dramaPageDocumentHeaders
+            Location: { schema: { type: string } }
+          content: *dramaPageDocumentResponseContent
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [Drama Pages]
+      summary: Replace a language document using its current write ETag
+      parameters: *contentWriteParameters
+      requestBody: *dramaPageDocumentBody
+      responses: &dramaPageDocumentMutations
+        "200": *dramaPageDocumentResponse
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "428": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Drama Pages]
+      summary: Patch a language document using its current write ETag
+      parameters: *contentWriteParameters
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DramaPageDocumentPatch" }
+      responses: *dramaPageDocumentMutations
+    delete:
+      tags: [Drama Pages]
+      summary: Soft-delete a language document using its current write ETag
+      parameters: *contentWriteParameters
+      responses: *dramaPageDocumentMutations
+  /v1/drama/{drama_id}/{language}/restore:
+    parameters: *dramaPageDocumentParameters
+    post:
+      tags: [Drama Pages]
+      summary: Restore a language document for an active Drama Page
+      parameters: *contentWriteParameters
+      responses: *dramaPageDocumentMutations

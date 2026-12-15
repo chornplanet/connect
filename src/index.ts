@@ -10,6 +10,7 @@ import { peopleRoutes } from "./routes/people";
 import { songRoutes } from "./routes/songs";
 import { dramaTrailerAlias, dramaTrailerPath, dramaTrailerRoutes, existingDramaTrailerPath } from "./routes/drama-trailers";
 import { dramaContentAlias, dramaContentAliasRoutes, dramaContentPath, dramaContentRoutes } from "./routes/drama-contents";
+import { dramaPagePath, dramaPageRoutes } from "./routes/drama-pages";
 import { mcpRoutes } from "./mcp";
 export { DramaWrites } from "./services/drama-writes";
 
@@ -35,6 +36,7 @@ app.route(dramaTrailerAlias, dramaTrailerRoutes);
 app.route(existingDramaTrailerPath, dramaTrailerRoutes);
 app.route(dramaContentPath, dramaContentRoutes);
 app.route(dramaContentAlias, dramaContentAliasRoutes);
+app.route(dramaPagePath, dramaPageRoutes);
 app.route("/", mcpRoutes);
 
 app.notFound((c) =>
