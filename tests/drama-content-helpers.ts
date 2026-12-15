@@ -2,13 +2,13 @@ import afterTheRain from "./fixtures/after-the-rain.json";
 import peopleSeed from "./fixtures/people.seed.json";
 import { api, jsonBody } from "./helpers";
 
-export function createContentParent(drama_trailer_id: string) {
+export function createContentParent(drama_trailer_id: string, song_id: string | null = null) {
   const { id: _id, ...trailer } = afterTheRain;
   return api("/v1/drama/trailers", jsonBody({
     ...trailer,
     drama_trailer_id,
     people_id: [peopleSeed.find((person) => person.is_drama)!.people_id],
-    soundtrack: { song_id: null, music_version: null, selection_reason: null, matching_lyrics: [] },
+    soundtrack: { song_id, music_version: null, selection_reason: null, matching_lyrics: [] },
   }));
 }
 

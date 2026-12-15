@@ -44,6 +44,16 @@ export const dramaContentPatch = fields.partial()
   .describe("Supplied arrays replace stored arrays. Combined hashtag rules apply to the merged record.");
 
 const count = z.number().int().nonnegative();
+export const dramaStoryTextResult = z.strictObject({
+  status: z.enum(["generated", "pending", "failed"]),
+  object_key: z.string().nullable(),
+  missing: z.array(z.enum(["th", "en", "soundtrack", "trailer"])),
+  error: z.strictObject({ code: z.literal("DRAMA_STORY_TEXT_SYNC_FAILED"), message: z.string() }).nullable(),
+  etag: z.string().nullable(),
+  size_bytes: count.nullable(),
+});
+export type DramaStoryTextResult = z.infer<typeof dramaStoryTextResult>;
+
 export const dramaContentRecord = z.strictObject({
   drama_content: recordFields,
   meta: z.strictObject({
@@ -57,7 +67,9 @@ export const dramaContentRecord = z.strictObject({
   }),
   publication_tags: z.strictObject({ website: z.array(hashtag), short_video: z.array(hashtag).length(5) }),
 });
-export const dramaContentResult = z.strictObject({ data: dramaContentRecord });
+export const dramaContentResult = z.strictObject({
+  data: dramaContentRecord.extend({ story_text: dramaStoryTextResult.optional() }),
+});
 export const dramaContentBilingualResult = z.strictObject({
   data: z.strictObject({
     drama_trailer_id: dramaContentTrailerId,

@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { ApiError, isApiError } from "../lib/errors";
 import type { DramaContent, DramaContentIdentity } from "../schemas/drama-content.schema";
 import type { AppEnv } from "../types/env";
-import { changeDramaContent, createDramaContent, hasDramaContent, type ContentChange } from "./drama-content.service";
+import { changeDramaContent, createDramaContent, hasDramaContent, syncDramaStoryText, type ContentChange } from "./drama-content.service";
 import { changeDramaTrailer, getDramaTrailer } from "./drama-trailer.service";
 
 type TrailerChange = Parameters<typeof changeDramaTrailer>[3];
@@ -46,7 +46,15 @@ export class DramaWrites extends DurableObject<AppEnv> {
           throw new ApiError(409, "DRAMA_TRAILER_YEAR_HAS_CONTENT", "The year is locked while either language document exists.");
         }
       }
-      return changeDramaTrailer(this.env.DB, id, version, change);
+      const saved = await changeDramaTrailer(this.env.DB, id, version, change);
+      if (this.env.DRAMA_CONTENT_BUCKET && (change.operation !== "update" ||
+          change.patch.title_th !== undefined || change.patch.title_en !== undefined || change.patch.soundtrack !== undefined)) {
+        const { drama_trailer_id, data_path, title_th, title_en, soundtrack } = saved.drama_trailer;
+        await syncDramaStoryText(this.env, {
+          drama_trailer_id, data_path, title_th, title_en, song_id: soundtrack.song_id, deleted_at: saved.meta.deleted_at,
+        });
+      }
+      return saved;
     });
   }
 }
