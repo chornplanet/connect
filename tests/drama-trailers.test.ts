@@ -41,10 +41,12 @@ describe("Drama Trailers", () => {
       data_path: {
         th: "/drama/life-story-2569/after-the-rain/th.json",
         en: "/drama/life-story-2569/after-the-rain/en.json",
+        story: "/drama/life-story-2569/after-the-rain/story.txt",
       },
     });
     expect(record.data.drama_trailer.id).toBeGreaterThan(0);
     expect(await (await api(item)).json()).toEqual(record);
+    expect(await (await api(`/v1/drama_trailers/${trailer.drama_trailer_id}`)).json()).toEqual(record);
     expect(await (await api(`/api/drama/trailers/${trailer.drama_trailer_id}`)).json()).toEqual(record);
     const keys = Object.keys(record.data.drama_trailer);
     expect(keys[keys.indexOf("people_id") + 1]).toBe("lead_character_role");

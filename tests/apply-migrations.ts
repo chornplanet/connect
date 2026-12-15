@@ -9,9 +9,10 @@ const [createMigration, apiMigration, ...laterMigrations] = env.TEST_MIGRATIONS;
 const roleMigration = laterMigrations.find(({ name }) => name === "0006_drama_trailer_lead_character_role.sql");
 const contentMigration = laterMigrations.find(({ name }) => name === "0007_drama_contents.sql");
 const dataPathMigration = laterMigrations.find(({ name }) => name === "0009_drama_trailer_data_path.sql");
+const storyPathMigration = laterMigrations.find(({ name }) => name === "0010_drama_trailer_story_path.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration) {
-  throw new Error("Expected the legacy, API, lead role, Drama Contents, and data path migrations.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration) {
+  throw new Error("Expected the legacy, API, lead role, Drama Contents, data path, and story path migrations.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -77,12 +78,14 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   expect(await env.DB.prepare("SELECT count(*) AS total FROM drama_contents").first()).toEqual({ total: 0 });
   await applyD1Migrations(env.DB, laterMigrations.slice(laterMigrations.indexOf(contentMigration) + 1,
     laterMigrations.indexOf(dataPathMigration) + 1));
+  const paths = {
+    th: `/drama/life-story-2569/${drama_trailer_id}/th.json`,
+    en: `/drama/life-story-2569/${drama_trailer_id}/en.json`,
+  };
+  expect(await row.first()).toEqual({ ...withRole, data_path: JSON.stringify(paths) });
+  await applyD1Migrations(env.DB, [storyPathMigration]);
   expect(await row.first()).toEqual({
-    ...withRole,
-    data_path: JSON.stringify({
-      th: `/drama/life-story-2569/${drama_trailer_id}/th.json`,
-      en: `/drama/life-story-2569/${drama_trailer_id}/en.json`,
-    }),
+    ...withRole, data_path: JSON.stringify({ ...paths, story: `/drama/life-story-2569/${drama_trailer_id}/story.txt` }),
   });
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
     .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });

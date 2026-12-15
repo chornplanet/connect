@@ -12,6 +12,7 @@ import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import type { AppContext } from "../types/env";
 
 export const dramaTrailerPath = "/v1/drama/trailers";
+export const dramaTrailerAlias = "/v1/drama_trailers";
 export const existingDramaTrailerPath = "/api/drama/trailers";
 export const dramaTrailerRoutes = new Hono<AppContext>();
 
