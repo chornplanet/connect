@@ -72,7 +72,15 @@ function checkComposition(content: DramaContent, ctx: z.RefinementCtx) {
   }
 }
 export const dramaContentInput = recordFields.refine(fiveShortTags, fiveShortTagsError).superRefine(checkComposition);
-const storedFields = recordFields.extend({ title: title.optional(), music_template: musicTemplate.optional() });
+export const dramaContentDerived = z.strictObject({
+  cast: z.string().min(1),
+  soundtrack: z.string().min(1).nullable(),
+  category: z.string().min(1),
+  sub_category: z.string().min(1),
+});
+const storedFields = recordFields.extend({
+  title: title.optional(), music_template: musicTemplate.optional(), ...dramaContentDerived.partial().shape,
+});
 export const dramaContentStored = storedFields.refine(fiveShortTags, fiveShortTagsError).superRefine((content, ctx) => {
   const { title, music_template } = content;
   if (title === undefined && music_template === undefined) return;
@@ -97,6 +105,19 @@ export const dramaStoryTextResult = z.strictObject({
 });
 export type DramaStoryTextResult = z.infer<typeof dramaStoryTextResult>;
 
+const assetWriteResult = z.strictObject({
+  status: z.enum(["generated", "not_modified", "failed"]),
+  object_key: z.string(),
+  etag: z.string().nullable(),
+  size_bytes: count.nullable(),
+  error: z.strictObject({ code: z.literal("DRAMA_MEDIA_SYNC_FAILED"), message: z.string() }).nullable(),
+});
+export type DramaAssetWriteResult = z.infer<typeof assetWriteResult>;
+const assetAvailability = z.strictObject({
+  object_key: z.string(), exists: z.boolean(), etag: z.string().nullable(),
+  size_bytes: count.nullable(), uploaded_at: z.iso.datetime().nullable(),
+});
+
 export const dramaContentRecord = z.strictObject({
   drama_content: dramaContentStored,
   meta: z.strictObject({
@@ -111,12 +132,18 @@ export const dramaContentRecord = z.strictObject({
   publication_tags: z.strictObject({ website: z.array(hashtag), short_video: z.array(hashtag).length(5) }),
 });
 export const dramaContentResult = z.strictObject({
-  data: dramaContentRecord.extend({ story_text: dramaStoryTextResult.optional() }),
+  data: dramaContentRecord.extend({
+    story_text: dramaStoryTextResult.optional(),
+    assets: z.strictObject({ image: assetWriteResult, video: assetWriteResult }).optional(),
+    is_cdn_data: z.boolean().optional(),
+  }),
 });
 export const dramaContentBilingualResult = z.strictObject({
   data: z.strictObject({
     drama_trailer_id: dramaContentTrailerId,
     complete: z.boolean(),
+    is_cdn_data: z.boolean(),
+    assets: z.strictObject({ image: assetAvailability, video: assetAvailability }),
     availability: z.strictObject({ th: z.boolean(), en: z.boolean() }),
     documents: z.strictObject({ th: dramaContentRecord.nullable(), en: dramaContentRecord.nullable() }),
   }),

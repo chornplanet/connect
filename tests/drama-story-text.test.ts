@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { formatDramaStoryText } from "../src/lib/drama-story-text";
 import { dramaContentResult } from "../src/schemas/drama-content.schema";
 import { createDramaContent } from "../src/services/drama-content.service";
-import { contentPayload, createContentParent } from "./drama-content-helpers";
+import { contentPayload, createContentParent, enrichedPayload } from "./drama-content-helpers";
 import { api, jsonBody } from "./helpers";
 import { songPayload } from "./song-helpers";
 
@@ -76,7 +76,7 @@ it.each(["th", "en"] as const)("syncs both JSON objects and exact story bytes wi
   if (firstStory) expect(firstStory.version).toBe(object.version);
   for (const language of ["th", "en"] as const) {
     const json = await bucket().get(`${folder(id)}${language}.json`);
-    expect(await json?.text()).toBe(`${JSON.stringify(content(id, language, songTitle), null, 2)}\n`);
+    expect(await json?.text()).toBe(`${JSON.stringify(enrichedPayload(content(id, language, songTitle), `${songTitle} — Mali`), null, 2)}\n`);
   }
 
   expect((await api(`${collection}/${second}`, jsonBody(secondPayload))).status).toBe(409);
@@ -85,7 +85,7 @@ it.each(["th", "en"] as const)("syncs both JSON objects and exact story bytes wi
   expect((await bucket().head(storyKey(id)))?.version).toBe(object.version);
   expect(await (await bucket().get(storyKey(id)))?.text()).toBe(expected);
   expect((await bucket().list({ prefix: folder(id) })).objects.map(({ key }) => key))
-    .toEqual(["en.json", "story.txt", "th.json"].map((name) => `${folder(id)}${name}`));
+    .toEqual(["en.json", "image.json", "story.txt", "th.json", "video.json"].map((name) => `${folder(id)}${name}`));
   expect(await (await api(`${collection}?drama_trailer_id=${id}`)).json()).toMatchObject({ pagination: { total: 2 } });
 });
 
@@ -143,7 +143,7 @@ it("uses stored Thai fields across trailer changes and both language lifecycles"
   expect(await getStory()).toContain(template);
 });
 
-it("keeps verified JSON if the story write fails and recovers through the existing PUT", async () => {
+it("keeps verified JSON if derived writes fail and recovers through the existing PUT", async () => {
   const id = "story-r2-failure";
   expect((await createContentParent(id, await createSong("story-failure-song"))).status).toBe(201);
   const storage = bucket();
@@ -151,7 +151,7 @@ it("keeps verified JSON if the story write fails and recovers through the existi
     get(target, property, receiver) {
       if (property === "put") {
         const put: R2Bucket["put"] = async (key, value, options) => {
-          if (key === storyKey(id)) throw new Error("Simulated R2 write failure");
+          if (key === storyKey(id) || key === `${folder(id)}image.json`) throw new Error("Simulated R2 write failure");
           return target.put(key, value, options);
         };
         return put;
@@ -165,9 +165,11 @@ it("keeps verified JSON if the story write fails and recovers through the existi
   expect("story_text" in saved && saved.story_text).toMatchObject({
     status: "failed", error: { code: "DRAMA_STORY_TEXT_SYNC_FAILED" }, object_key: storyKey(id),
   });
-  expect(await (await storage.get(`${folder(id)}th.json`))?.json()).toEqual(th);
+  expect(saved).toMatchObject({ is_cdn_data: false, assets: { image: { status: "failed" }, video: { status: "generated" } } });
+  expect(await (await storage.get(`${folder(id)}th.json`))?.json()).toEqual(enrichedPayload(th, "story-failure-song — Mali"));
   expect(await storage.head(storyKey(id))).toBeNull();
   const recovered = await write(await api(`${collection}/${id}/th`, guarded("PUT", saved.meta.write_etag, th)), 200);
   expect(recovered.story_text?.status).toBe("generated");
+  expect(recovered.assets).toMatchObject({ image: { status: "generated" }, video: { status: "not_modified" } });
   expect(await storage.head(storyKey(id))).not.toBeNull();
 });

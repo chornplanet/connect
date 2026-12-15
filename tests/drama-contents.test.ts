@@ -4,7 +4,7 @@ import type { z } from "zod";
 import app from "../src/index";
 import { dramaContentResult } from "../src/schemas/drama-content.schema";
 import { dramaTrailerRecord } from "../src/schemas/drama-trailer.schema";
-import { contentPayload, createContentParent } from "./drama-content-helpers";
+import { contentPayload, createContentParent, enrichedPayload } from "./drama-content-helpers";
 import { api, jsonBody } from "./helpers";
 
 const base = "/v1/drama/contents";
@@ -43,6 +43,7 @@ describe("R2 Drama Contents", () => {
     const en = contentPayload(id, "en");
     const key = `drama/life-story-${drama_trailer.year + 543}/${id}/th.json`;
     expect(drama_trailer.data_path.th).toBe(`/${key}`);
+    expect(drama_trailer.is_cdn_data).toBe(false);
     const draft = await api(`${base}/th?validate_only=true`, jsonBody(th));
     expect(await draft.json()).toEqual({ data: { drama_trailer_id: id, language: "th", object_key: key, valid: true } });
     expect(await env.DRAMA_CONTENT_BUCKET!.head(key)).toBeNull();
@@ -50,10 +51,12 @@ describe("R2 Drama Contents", () => {
     const response = await api("/v1/drama/drama_contents/th", jsonBody(th));
     expect(response.status).toBe(201);
     expect(response.headers.get("Location")).toBe(`${base}/${id}/th`);
-    const { data: { story_text, ...data } } = await response.json<z.infer<typeof dramaContentResult>>();
+    const { data: { story_text, assets, is_cdn_data, ...data } } = await response.json<z.infer<typeof dramaContentResult>>();
     expect(story_text).toMatchObject({ status: "generated", missing: [] });
+    expect(assets).toMatchObject({ image: { status: "generated" }, video: { status: "generated" } });
+    expect(is_cdn_data).toBe(false);
     const saved = await env.DRAMA_CONTENT_BUCKET!.get(key);
-    expect(await saved?.text()).toBe(`${JSON.stringify(th, null, 2)}\n`);
+    expect(await saved?.text()).toBe(`${JSON.stringify(enrichedPayload(th), null, 2)}\n`);
     expect(saved?.httpMetadata?.contentType).toBe("application/json; charset=utf-8");
     expect(data).toMatchObject({
       drama_content: th,
@@ -72,10 +75,21 @@ describe("R2 Drama Contents", () => {
     expect(await (await api(`${base}/${id}`)).json()).toMatchObject({
       data: { complete: false, availability: { th: true, en: false }, documents: { th: data, en: null } },
     });
-    expect((await api(`${base}/en`, jsonBody(en))).status).toBe(201);
-    expect(await (await api(`${base}/${id}`)).json()).toMatchObject({
-      data: { complete: true, availability: { th: true, en: true }, documents: { th: data, en: { drama_content: en } } },
+    const english = await api(`${base}/en`, jsonBody(en));
+    expect(english.status).toBe(201);
+    expect(await english.json()).toMatchObject({
+      data: { is_cdn_data: true, assets: { image: { status: "not_modified" }, video: { status: "not_modified" } } },
     });
+    expect(await (await api(`${base}/${id}`)).json()).toMatchObject({
+      data: { complete: true, is_cdn_data: true, availability: { th: true, en: true }, documents: { th: data, en: { drama_content: enrichedPayload(en) } } },
+    });
+    const trailer = `/v1/drama_trailers/${id}`;
+    expect(await (await api(trailer)).json()).toMatchObject({ data: { drama_trailer: { is_cdn_data: true }, meta: { version: 1 } } });
+    const removed = await api(`${base}/${id}/en`, { method: "DELETE", headers: { "If-Match": english.headers.get("ETag")! } });
+    expect(await removed.json()).toMatchObject({ data: { is_cdn_data: false } });
+    expect(await (await api(trailer)).json()).toMatchObject({ data: { drama_trailer: { is_cdn_data: false } } });
+    const restored = await api(`${base}/${id}/en/restore`, { method: "POST", headers: { "If-Match": removed.headers.get("ETag")! } });
+    expect(await restored.json()).toMatchObject({ data: { is_cdn_data: true } });
     expect(await (await api(`${base}?drama_trailer_id=${id}&language=th`)).json()).toMatchObject({
       data: [data], pagination: { total: 1 },
     });
@@ -94,6 +108,7 @@ describe("R2 Drama Contents", () => {
       { language: "TH" }, { language: "fr" }, { language: "en" }, { id: null }, { quote: "\u0085" },
       { tags: ["#with space"] }, { tags: ["#!!!"] }, { tags_mandatory: ["#Artist"] }, { tags_short: [] },
       { title: undefined }, { music_template: undefined }, { title: "Wrong language title" }, { story: "Unsupported" },
+      { category: "Spoofed" }, { cast: "Spoofed" }, { sub_category: "Spoofed" }, { soundtrack: "Spoofed" },
       { title: "Brand Chorn Planet Drama" }, { title: "🎬 Story" }, { music_template: "No credit" },
       { long_story: `${content.long_story}\n${content.music_template}` },
       { short_story: `${content.short_story}\n\n🎵 Old Song — Artist` },
@@ -166,7 +181,7 @@ describe("R2 Drama Contents", () => {
     const upgraded = await api(item, body("PUT", canonical, restored.headers.get("ETag")!));
     expect(upgraded.status).toBe(200);
     expect(await upgraded.json()).toMatchObject({ data: { drama_content: canonical, story_text: { status: "generated" } } });
-    expect(await (await storage.get(key))?.text()).toBe(`${JSON.stringify(canonical, null, 2)}\n`);
+    expect(await (await storage.get(key))?.text()).toBe(`${JSON.stringify(enrichedPayload(canonical), null, 2)}\n`);
   });
 
   it("serializes parent year changes against first content creation", async () => {
@@ -186,6 +201,8 @@ describe("R2 Drama Contents", () => {
       th: `/${data.meta.object_key}`,
       en: `/drama/life-story-${year + 543}/${id}/en.json`,
       story: `/drama/life-story-${year + 543}/${id}/story.txt`,
+      image: `/drama/life-story-${year + 543}/${id}/image.json`,
+      video: `/drama/life-story-${year + 543}/${id}/video.json`,
     });
   });
 });

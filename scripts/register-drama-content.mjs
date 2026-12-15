@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
+import { editableDramaContent } from "./migrate-drama-content.mjs";
 
 class RegistrationError extends Error {}
 
@@ -49,13 +50,17 @@ export async function registerDramaContents(th, en, request, report = console.lo
     for (const item of plan) {
       current = item;
       if (item.status !== "pending") continue;
-      const { story_text, ...created } = await request(`${collection}/${item.language}`, 201, item.input);
+      const { story_text, assets, is_cdn_data, ...created } = await request(`${collection}/${item.language}`, 201, item.input);
       item.status = "created; read-back pending";
       const persisted = await request(item.path, 200);
       verify(item, persisted);
       if (!isDeepStrictEqual(created, persisted)) throw new RegistrationError("Create and read-back responses differ.");
       item.status = "created and verified";
       item.etag = persisted.meta.etag;
+      if (assets && Object.values(assets).some(({ status }) => status === "failed")) {
+        current = undefined;
+        throw new RegistrationError("JSON was saved and verified, but media metadata synchronization failed.");
+      }
       if (story_text) {
         report(`story.txt: ${story_text.status}${story_text.object_key ? ` — ${story_text.object_key}` : ""}`);
         if (story_text.status === "failed") {
@@ -90,7 +95,7 @@ export async function registerDramaContents(th, en, request, report = console.lo
 
 function verify({ input, key }, persisted) {
   const meta = persisted?.meta;
-  if (!isDeepStrictEqual(persisted?.drama_content, input) || meta?.object_key !== key || !meta.etag ||
+  if (!persisted?.drama_content || !isDeepStrictEqual(editableDramaContent(persisted.drama_content), input) || meta?.object_key !== key || !meta.etag ||
       meta.deleted_at !== null || meta.parent_deleted_at !== null) {
     throw new RegistrationError("Stored content differs, is hidden, or has missing metadata. No automatic overwrite was attempted.");
   }

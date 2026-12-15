@@ -2,7 +2,7 @@ import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
 
-export const connectServerInfo = { name: "chorn-planet-connect", version: "2.4.0" };
+export const connectServerInfo = { name: "chorn-planet-connect", version: "2.5.0" };
 export const capabilityInput = z.strictObject({
   domain: z.enum(["people", "songs", "drama", "connect"]).optional()
     .describe("Limit results to one domain. Omit for all domains."),
@@ -20,7 +20,7 @@ export const connectInstructions = [
 export function capabilityGuide(domain?: CapabilityDomain) {
   return {
     server: connectServerInfo,
-    api_version: "2.3.0",
+    api_version: "2.4.0",
     schema_version: connectServerInfo.version,
     instructions: connectInstructions,
     relationships: {
@@ -33,7 +33,8 @@ export function capabilityGuide(domain?: CapabilityDomain) {
       drama_contract: {
         create: z.toJSONSchema(dramaTrailerInput, { io: "input" }),
         patch: z.toJSONSchema(dramaTrailerPatch, { io: "input" }),
-        data_path: "D1 derives th, en, and story paths from the trailer year plus 543 and its immutable ID. Omit data_path in writes. Paths are destinations, not availability indicators.",
+        data_path: "D1 derives th, en, story, image, and video paths from the trailer year plus 543 and its immutable ID. Omit data_path and is_cdn_data in writes.",
+        is_cdn_data: "True after Connect verifies both active language documents and all three derived R2 objects. It does not check the referenced media files.",
         examples: [
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },
@@ -41,7 +42,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         publication: "Use is_youtube, is_tiktok, and is_web to record known publication. Changing status or flags does not post to any channel.",
       },
       drama_content_contract: {
-        storage: "Cloudflare R2 stores JSON and the derived story.txt; D1 supplies trailer and soundtrack master data.",
+        storage: "R2 stores both language documents and derived story.txt, image.json, and video.json. Connect adds cast, soundtrack, category, and sub_category from D1; omit these four fields in writes.",
         object_key: "drama/life-story-{trailer.year + 543}/{drama_trailer_id}/{language}.json",
         identity: ["drama_trailer_id", "language"],
         uniqueness: "The identity is immutable and reserved even after soft deletion. Restore the existing record.",
@@ -54,7 +55,7 @@ export function capabilityGuide(domain?: CapabilityDomain) {
         example: { name: "get_drama_content", arguments: { drama_trailer_id: "the-day-no-one-sees-us", language: "th" } },
         hashtags: "Each tag starts with # and has no whitespace. tags_mandatory must contain #ChornPlanetDrama. When a soundtrack is selected, include its artist nickname hashtag in tags. publication_tags.website uses unique(tags + tags_mandatory); short_video uses unique(tags_short + tags_mandatory) and must contain exactly five tags. First occurrence wins.",
         concurrency: "Read meta.write_etag, then send it as MCP etag or REST If-Match. meta.etag is the underlying R2 ETag.",
-        completeness: "Register Thai and English independently, then call get_bilingual_drama_content. Only two active, valid documents are complete. On partial failure keep verified successes and retry only the missing language after review.",
+        completeness: "Register Thai and English independently, then call get_bilingual_drama_content. complete describes both active language documents; is_cdn_data also checks derived files. A media synchronization failure does not undo the JSON write; retry with its current write ETag.",
         composition: "Write a localized title and a music_template of Thai title, English title, blank line and song credit, in that order in both languages. When a soundtrack is selected, use the registered trailer titles, active song name and artist nickname. Keep long_story and short_story narrative-only. Legacy reads may omit title and music_template.",
         story_text: "Thai writes report generated, not_modified, pending, failed, or migration_required for the private sibling story.txt. English writes never synchronize it. A failed story operation does not undo the JSON write. Review the Thai document then retry with its current write ETag.",
         lifecycle: "Delete sets R2 object metadata; normal reads omit it and the language remains reserved. Read with include_deleted=true to restore. Parent soft deletion hides both languages without changing their objects.",
