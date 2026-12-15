@@ -1210,12 +1210,34 @@ The cutover sequence for an approved target is:
 Do not run `pnpm db:migrate:remote` or deploy from the development checkout
 without explicit approval. Do not modify production data during local verification.
 
+## Drama reads through the data gateway
+
+The parent site keeps using `CHORN_DATA_URL=https://data.chornplanet.com`
+with its existing `x-api-key` header. This repository also manages the
+`chornplanet-data-api` gateway in `wrangler.data-gateway.jsonc`. Requests for
+annual Drama JSON are forwarded through the `CONNECT_DRAMA` service binding
+to Connect's `DramaPublication` entrypoint. It serves annual and active
+trailer JSON listed in R2's `drama/overview.json` and excludes soft-deleted
+objects. Other JSON paths retain the existing gateway behavior.
+
+For an approved release, deploy Connect first with `pnpm run deploy`, then
+deploy the gateway from the same verified `main` checkout:
+
+```sh
+pnpm exec wrangler deploy --config wrangler.data-gateway.jsonc --keep-vars
+```
+
+Keep the gateway's existing `CONTENT_API_KEY` secret. Verify that authenticated
+reads return both annual language documents and a trailer's JSON manifests
+through `data.chornplanet.com`. Verify that a request without a key gets
+`401`, an unlisted trailer gets `404`, and an unrelated JSON path still works.
+
 ## Checks
 
 ```sh
 pnpm check   # Worker and Node TypeScript projects
 pnpm test    # Vitest in workerd with local D1, real migrations, and isolated R2
-pnpm build   # wrangler deploy --dry-run
+pnpm build   # Wrangler dry run for Connect and the data gateway
 ```
 
 Tests seed the original schema with synthetic people, apply the remaining
