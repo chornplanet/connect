@@ -5,7 +5,7 @@ import { booleanQuerySchema, limitSchema, pageSchema } from "./query.schema";
 const reserved = new Set(["contents", "trailers", "drama_contents", "restore", "search", "statistics", "check-duplicate"]);
 const dramaId = z.string().min(3).max(120)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/, "Expected a lowercase kebab-case ID")
-  .refine((id) => !reserved.has(id) && !id.startsWith("life-story-"), "Drama ID is reserved");
+  .refine((id) => !reserved.has(id), "Drama ID is reserved");
 
 export const dramaPageId = z.strictObject({ drama_id: dramaId });
 export const dramaPageIdentity = dramaPageId.extend({ language: dramaContentLanguage });

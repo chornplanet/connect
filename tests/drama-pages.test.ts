@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import app from "../src/index";
+import { contentPayload, createContentParent } from "./drama-content-helpers";
 import en from "./fixtures/drama-page-the-world-of-drama.en.json";
 import th from "./fixtures/drama-page-the-world-of-drama.th.json";
 import { api, jsonBody } from "./helpers";
@@ -21,6 +22,32 @@ function write(method: string, etag: string, payload?: object): RequestInit {
 }
 
 describe("Drama Pages", () => {
+  it("registers annual pages and keeps their documents separate from trailer contents", async () => {
+    const trailer = "annual-page-neighbor";
+    expect((await createContentParent(trailer)).status).toBe(201);
+    const trailerContent = contentPayload(trailer);
+    expect((await api(`${base}/contents/th`, jsonBody(trailerContent))).status).toBe(201);
+
+    for (const id of ["life-story-2569", "life-story-2570"]) {
+      const page = await register(id);
+      expect(page.status).toBe(201);
+      const data_path = { th: `/drama/${id}/th.json`, en: `/drama/${id}/en.json` };
+      expect(await page.json()).toMatchObject({ data: { drama: { drama_id: id, data_path, is_cdn: false } } });
+      for (const document of [{ ...th, drama_id: id }, { ...en, drama_id: id }] as const) {
+        const path = `${base}/${id}/${document.language}`;
+        const write = await api(path, jsonBody(document));
+        expect(write.status).toBe(201);
+        expect(await (await api(path)).json()).toMatchObject({ data: { document } });
+      }
+      expect(await (await api(`${base}/${id}`)).json()).toMatchObject({ data: { drama: { is_cdn: true } } });
+    }
+
+    expect(await (await api(`${base}/contents`)).json()).toMatchObject({
+      data: [{ drama_content: trailerContent, meta: { object_key: `drama/life-story-2569/${trailer}/th.json` } }],
+      pagination: { total: 1 },
+    });
+  });
+
   it("registers one immutable D1 row and stores the supplied language documents at the generated paths", async () => {
     const id = en.drama_id;
     const item = `${base}/${id}`;
@@ -49,7 +76,7 @@ describe("Drama Pages", () => {
       expect(await read.json()).toMatchObject({ data: { document } });
       expect(await (await api(item)).json()).toMatchObject({ data: { drama: { is_cdn }, meta: { version: 1 } } });
     }
-    expect(await (await api(`${base}?is_cdn=true&limit=1`)).json()).toMatchObject({
+    expect(await (await api(`${base}?is_cdn=true&sort=drama_id&order=desc&limit=1`)).json()).toMatchObject({
       data: [{ drama: { drama_id: id, is_cdn: true } }], pagination: { page: 1, limit: 1 },
     });
     const rowInD1 = await env.DB.prepare("SELECT data_path, is_cdn FROM drama WHERE drama_id = ?").bind(id).first();
@@ -115,7 +142,7 @@ describe("Drama Pages", () => {
     expect((await api(base, {}, null)).status).toBe(401);
     expect((await api(path, jsonBody(content), null)).status).toBe(401);
     expect((await api(path, jsonBody(content))).status).toBe(404);
-    for (const invalid of ["trailers", "contents", "drama_contents", "life-story-2569", "a/b", "abc\n"]) {
+    for (const invalid of ["trailers", "contents", "drama_contents", "a/b", "abc\n"]) {
       expect((await register(invalid)).status, invalid).toBe(400);
     }
     expect((await api(`${base}/trailers`)).status).toBe(200);
