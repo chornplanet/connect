@@ -37,6 +37,9 @@ export async function registerDramaContents(th, en, request, report = console.lo
       }
       if (duplicate.duplicate) {
         const persisted = await request(item.path, 200);
+        if (persisted.drama_content?.title === undefined || persisted.drama_content?.music_template === undefined) {
+          throw new RegistrationError("Existing content is legacy. Review it with migrate-drama-content.mjs before registering.");
+        }
         verify(item, persisted);
         item.status = "verified existing";
         item.etag = persisted.meta.etag;

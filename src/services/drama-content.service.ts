@@ -1,10 +1,10 @@
 import { ApiError, zodErrorDetails } from "../lib/errors";
-import { formatDramaStoryText } from "../lib/drama-story-text";
+import { formatDramaStoryText, formatMusicTemplate } from "../lib/drama-story-text";
 import { MAX_BODY_BYTES, nowIso } from "../lib/http";
 import {
-  dramaContentIdentity, dramaContentInput, dramaContentLanguage, publicationTags,
+  dramaContentIdentity, dramaContentInput, dramaContentLanguage, dramaContentStored, publicationTags,
   type DramaContent, type DramaContentIdentity, type DramaContentPatch, type DramaContentQuery,
-  type DramaStoryTextResult,
+  type DramaStoryTextResult, type StoredDramaContent,
 } from "../schemas/drama-content.schema";
 import type { AppEnv } from "../types/env";
 import { getDramaSoundtrack, saveDramaStoryText } from "./drama-story.service";
@@ -12,8 +12,8 @@ import type { DramaTrailerDataPath } from "./drama-trailer.service";
 
 type Store = Pick<AppEnv, "DB" | "DRAMA_CONTENT_BUCKET">;
 type ParentPaths = { drama_trailer_id: string; data_path: DramaTrailerDataPath };
-type Parent = ParentPaths & {
-  deleted_at: string | null;
+type ParentLifecycle = ParentPaths & { deleted_at: string | null };
+type Parent = ParentLifecycle & {
   song_id: string | null;
   title_th: string;
   title_en: string;
@@ -86,7 +86,7 @@ function deletedAt(object: R2Object) {
   return object.customMetadata?.deleted_at ?? null;
 }
 
-async function toRecord(object: R2ObjectBody, parent: Parent, identity: DramaContentIdentity, expectedText?: string) {
+async function toRecord(object: R2ObjectBody, parent: ParentLifecycle, identity: DramaContentIdentity, expectedText?: string) {
   if (object.size > MAX_BODY_BYTES || object.key !== objectKey(parent, identity)) {
     await object.body.cancel();
     throw integrityError();
@@ -99,7 +99,7 @@ async function toRecord(object: R2ObjectBody, parent: Parent, identity: DramaCon
   } catch {
     throw integrityError();
   }
-  const result = dramaContentInput.safeParse(raw);
+  const result = dramaContentStored.safeParse(raw);
   if (!result.success || result.data.drama_trailer_id !== identity.drama_trailer_id || result.data.language !== identity.language) {
     throw integrityError();
   }
@@ -118,7 +118,7 @@ async function toRecord(object: R2ObjectBody, parent: Parent, identity: DramaCon
   };
 }
 
-async function read(env: Store, parent: Parent, identity: DramaContentIdentity, includeDeleted = false) {
+async function read(env: Store, parent: ParentLifecycle, identity: DramaContentIdentity, includeDeleted = false) {
   if (parent.deleted_at && !includeDeleted) return null;
   const object = await bucket(env).get(objectKey(parent, identity));
   if (!object) return null;
@@ -133,47 +133,30 @@ type ContentRecord = Awaited<ReturnType<typeof toRecord>>;
 
 // The coordinator holds the per-trailer queue through this entire operation.
 export async function syncDramaStoryText(
-  env: Store, parent: Parent, saved?: ContentRecord,
+  env: Store, parent: ParentLifecycle, saved?: ContentRecord,
 ): Promise<DramaStoryTextResult> {
   const result: Omit<DramaStoryTextResult, "status"> = {
     object_key: null, missing: [], error: null, etag: null, size_bytes: null,
   };
-  const { drama_trailer_id, deleted_at, song_id, title_th, title_en } = parent;
+  const { drama_trailer_id, deleted_at } = parent;
   try {
-    const thKey = objectKey(parent, { drama_trailer_id, language: "th" });
-    const enKey = objectKey(parent, { drama_trailer_id, language: "en" });
-    const directory = thKey.slice(0, thKey.lastIndexOf("/") + 1);
-    if (enKey !== `${directory}en.json`) throw integrityError();
-    const key = `${directory}story.txt`;
+    const identity = { drama_trailer_id, language: "th" } as const;
+    const thKey = objectKey(parent, identity);
+    const key = `${thKey.slice(0, thKey.lastIndexOf("/") + 1)}story.txt`;
     const storage = bucket(env);
     result.object_key = key;
 
-    if (deleted_at) {
-      result.missing.push("trailer");
-    } else {
-      // A known soft-deletion invalidates the derivative even if its counterpart cannot be read.
-      if (saved?.meta.deleted_at) {
-        result.missing.push(saved.drama_content.language);
-      } else {
-        const readLanguage = (language: DramaContentIdentity["language"]) =>
-          saved?.drama_content.language === language ? saved : read(env, parent, { drama_trailer_id, language });
-        const [th, en] = await Promise.all([readLanguage("th"), readLanguage("en")]);
-        if (!th) result.missing.push("th");
-        if (!en) result.missing.push("en");
-        if (th && en) {
-          const soundtrack = song_id && await getDramaSoundtrack(env.DB, song_id);
-          if (soundtrack) {
-            const text = formatDramaStoryText({
-              titleTh: title_th, titleEn: title_en, longStory: th.drama_content.long_story,
-              ...soundtrack, tags: th.publication_tags.website,
-            });
-            return { ...result, status: "generated", ...await saveDramaStoryText(storage, key, text) };
-          }
-          result.missing.push("soundtrack");
-        }
+    const th = !deleted_at && (saved ?? await read(env, parent, identity));
+    if (th && !th.meta.deleted_at) {
+      const { title, music_template } = th.drama_content;
+      if (title === undefined || music_template === undefined) {
+        return { ...result, status: "migration_required" };
       }
+      const text = formatDramaStoryText({ ...th.drama_content, title, music_template });
+      return { ...result, ...await saveDramaStoryText(storage, key, text) };
     }
 
+    result.missing.push(deleted_at ? "trailer" : "th");
     if (await storage.head(key)) await storage.delete(key);
     return { ...result, status: "pending" };
   } catch (error) {
@@ -218,25 +201,29 @@ function artistTag(value: string | null) {
   return value && `#${value.replace(/[\s\p{White_Space}#]+/gu, "")}`.normalize("NFC").toLowerCase();
 }
 
-async function validateContent(env: Store, parent: Parent, content: DramaContent) {
+async function validateContent(env: Store, parent: Parent, content: StoredDramaContent) {
   const result = dramaContentInput.safeParse(content);
   if (!result.success) {
     throw new ApiError(400, "VALIDATION_ERROR", "Drama content validation failed.", zodErrorDetails(result.error));
   }
   if (parent.song_id) {
-    const artist = await env.DB.prepare(`SELECT json_extract(p.th_info, '$.nickname') AS th,
-      json_extract(p.en_info, '$.nickname') AS en FROM songs s JOIN population p ON p.people_id = s.people_id
-      WHERE s.song_id = ?`).bind(parent.song_id).first<{ th: string | null; en: string | null }>();
-    const aliases = new Set([artistTag(artist?.th ?? null), artistTag(artist?.en ?? null)]);
-    const tags = publicationTags(result.data);
-    if (![tags.website, tags.short_video].every((set) => set.some((tag) => aliases.has(artistTag(tag))))) {
-      throw new ApiError(400, "MISSING_SOUNDTRACK_ARTIST_TAG", "Include a soundtrack artist nickname hashtag in both publication sets.");
+    const soundtrack = await getDramaSoundtrack(env.DB, parent.song_id);
+    if (!soundtrack || result.data.music_template !== formatMusicTemplate(
+      parent.title_th, parent.title_en, soundtrack.songTitle, soundtrack.artist,
+    )) {
+      throw new ApiError(400, "VALIDATION_ERROR", "Drama content validation failed.", [{
+        path: "music_template", code: "custom", message: "Use the registered Thai and English titles and the active catalog song and artist credit.",
+      }]);
+    }
+    const aliases = new Set(soundtrack.nicknames.map(artistTag));
+    if (!result.data.tags.some((tag) => aliases.has(artistTag(tag)))) {
+      throw new ApiError(400, "MISSING_SOUNDTRACK_ARTIST_TAG", "Include a soundtrack artist nickname hashtag in tags.");
     }
   }
   return result.data;
 }
 
-function serialize(content: DramaContent) {
+function serialize(content: StoredDramaContent) {
   const text = `${JSON.stringify(content, null, 2)}\n`;
   if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
     throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Serialized Drama Contents JSON is too large.");
@@ -244,7 +231,7 @@ function serialize(content: DramaContent) {
   return text;
 }
 
-async function persist(env: Store, parent: Parent, content: DramaContent, deleted: string | null, previous?: R2Object) {
+async function persist(env: Store, parent: Parent, content: StoredDramaContent, deleted: string | null, previous?: R2Object) {
   const storage = bucket(env);
   const identity = { drama_trailer_id: content.drama_trailer_id, language: content.language };
   const key = objectKey(parent, identity);
@@ -286,7 +273,13 @@ export async function validateDramaContentDraft(env: Store, draft: DramaContent)
 export async function createDramaContent(env: Store, draft: DramaContent) {
   const { parent, content } = await prepareCreate(env, draft);
   const saved = await persist(env, parent, content, null);
-  return { ...saved, story_text: await syncDramaStoryText(env, parent, saved) };
+  return withStoryText(env, parent, saved);
+}
+
+async function withStoryText(env: Store, parent: Parent, saved: ContentRecord) {
+  return saved.drama_content.language === "th"
+    ? { ...saved, story_text: await syncDramaStoryText(env, parent, saved) }
+    : saved;
 }
 
 export async function changeDramaContent(env: Store, identity: DramaContentIdentity, expected: string, change: ContentChange) {
@@ -308,9 +301,13 @@ export async function changeDramaContent(env: Store, identity: DramaContentIdent
   if (next.drama_trailer_id !== identity.drama_trailer_id || next.language !== identity.language) {
     throw new ApiError(400, "DRAMA_CONTENT_IDENTITY_MISMATCH", "The document identity must match the requested identity.");
   }
-  const saved = await persist(env, parent, operation === "delete" ? previous : await validateContent(env, parent, next),
+  if (operation === "update" && (next.title === undefined || next.music_template === undefined)) {
+    throw new ApiError(409, "DRAMA_CONTENT_MIGRATION_REQUIRED", "Upgrade legacy content with a canonical PUT or a patch supplying title and music_template.");
+  }
+  const content = operation === "delete" || operation === "restore" ? previous : await validateContent(env, parent, next);
+  const saved = await persist(env, parent, content,
     operation === "delete" ? nowIso() : null, current);
-  return { ...saved, story_text: await syncDramaStoryText(env, parent, saved) };
+  return withStoryText(env, parent, saved);
 }
 
 type Listed = { parent: Parent; identity: DramaContentIdentity; object: R2Object };

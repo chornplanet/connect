@@ -12,12 +12,15 @@ export function createContentParent(drama_trailer_id: string, song_id: string | 
   }));
 }
 
-export function contentPayload(drama_trailer_id: string, language: "th" | "en" = "th") {
+export function contentPayload(drama_trailer_id: string, language: "th" | "en" = "th", songTitle = "ยังไหว...ไปต่อ") {
+  const { title_th, title_en } = afterTheRain;
   return {
     drama_trailer_id, language,
+    title: language === "th" ? title_th : title_en,
     quote: language === "th" ? "“ความหวัง” ❤️" : "“Hope” ❤️",
     long_story: "  เรื่องเล่า — Straße\r\n\r\nใหม่ 🎵\n",
-    short_story: "Cafe\u0301 ✨\n\n🎬 Title\n🎵 Song — Artist",
+    short_story: "Cafe\u0301 ✨",
+    music_template: `🎬 ${title_th}\n${title_en}\n\n🎵 ${songTitle} — Mali`,
     pinned_comment: "What would you do? 🤍 <b> plain text </b>",
     tags: ["#เรื่องเล่า", "#Artist", "#เรื่องเล่า"],
     tags_short: ["#ใหม่", "#Artist", "#Drama", "#Shorts"],

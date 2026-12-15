@@ -51,7 +51,7 @@ describe("R2 Drama Contents", () => {
     expect(response.status).toBe(201);
     expect(response.headers.get("Location")).toBe(`${base}/${id}/th`);
     const { data: { story_text, ...data } } = await response.json<z.infer<typeof dramaContentResult>>();
-    expect(story_text).toMatchObject({ status: "pending", missing: ["en"] });
+    expect(story_text).toMatchObject({ status: "generated", missing: [] });
     const saved = await env.DRAMA_CONTENT_BUCKET!.get(key);
     expect(await saved?.text()).toBe(`${JSON.stringify(th, null, 2)}\n`);
     expect(saved?.httpMetadata?.contentType).toBe("application/json; charset=utf-8");
@@ -93,6 +93,10 @@ describe("R2 Drama Contents", () => {
       { drama_trailer_id: "not-a-real-parent" }, { drama_trailer_id: "../r2-validation-parent" },
       { language: "TH" }, { language: "fr" }, { language: "en" }, { id: null }, { quote: "\u0085" },
       { tags: ["#with space"] }, { tags: ["#!!!"] }, { tags_mandatory: ["#Artist"] }, { tags_short: [] },
+      { title: undefined }, { music_template: undefined }, { title: "Wrong language title" }, { story: "Unsupported" },
+      { title: "Brand Chorn Planet Drama" }, { title: "🎬 Story" }, { music_template: "No credit" },
+      { long_story: `${content.long_story}\n${content.music_template}` },
+      { short_story: `${content.short_story}\n\n🎵 Old Song — Artist` },
     ]) {
       const response = await api(`${base}/th`, jsonBody({ ...content, ...invalid }));
       expect(response.status, JSON.stringify(invalid)).toBe(400);
@@ -134,6 +138,35 @@ describe("R2 Drama Contents", () => {
     expect(restored.meta.write_etag).not.toBe(updateTag);
     expect((await api(item, { method: "DELETE", headers: { "If-Match": updateTag } })).status).toBe(409);
     expect((await api(`/v1/drama/trailers/${id}`, body("PATCH", { year: 2100 }, '"1"'))).status).toBe(409);
+  });
+
+  it("reads and restores legacy JSON and upgrades it with a guarded canonical replacement", async () => {
+    const id = "legacy-content-parent";
+    await parent(id);
+    const canonical = contentPayload(id);
+    const { title: _title, music_template, ...legacyFields } = canonical;
+    const legacy = { ...legacyFields, long_story: `เรื่องเดิม\n\n${music_template}`, short_story: `ฉบับสั้น\n\n${music_template}` };
+    const storage = env.DRAMA_CONTENT_BUCKET!;
+    const key = `drama/life-story-2569/${id}/th.json`;
+    await storage.put(key, JSON.stringify(legacy), { httpMetadata: { contentType: "application/json; charset=utf-8" } });
+    const item = `${base}/${id}/th`;
+    const active = await api(item);
+    expect((await active.json<{ data: object }>()).data).toMatchObject({ drama_content: legacy });
+    expect(await (await api(`${base}/${id}`)).json()).toMatchObject({ data: { documents: { th: { drama_content: legacy } } } });
+    expect(await (await api(`${base}?drama_trailer_id=${id}`)).json()).toMatchObject({ data: [{ drama_content: legacy }] });
+    const oldTag = active.headers.get("ETag")!;
+    const patch = await api(item, body("PATCH", { quote: "Still legacy" }, oldTag));
+    expect(patch.status).toBe(409);
+    expect(await patch.json()).toMatchObject({ error: { code: "DRAMA_CONTENT_MIGRATION_REQUIRED" } });
+    const deleted = await api(item, { method: "DELETE", headers: { "If-Match": oldTag } });
+    expect(deleted.status).toBe(200);
+    const restored = await api(`${item}/restore`, { method: "POST", headers: { "If-Match": deleted.headers.get("ETag")! } });
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toMatchObject({ data: { drama_content: legacy, story_text: { status: "migration_required" } } });
+    const upgraded = await api(item, body("PUT", canonical, restored.headers.get("ETag")!));
+    expect(upgraded.status).toBe(200);
+    expect(await upgraded.json()).toMatchObject({ data: { drama_content: canonical, story_text: { status: "generated" } } });
+    expect(await (await storage.get(key))?.text()).toBe(`${JSON.stringify(canonical, null, 2)}\n`);
   });
 
   it("serializes parent year changes against first content creation", async () => {

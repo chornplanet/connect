@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Chorn Planet Connect API
-  version: 2.2.0
+  version: 2.3.0
   description: |
     Cloudflare D1 is the source of truth for People, Songs, and Drama Trailers.
     Cloudflare R2 is the source of truth for Drama Contents JSON and stores
@@ -346,11 +346,18 @@ components:
       type: object
       minProperties: 1
       additionalProperties: false
-      description: Arrays replace stored values. The merged record must satisfy all hashtag rules.
+      description: Arrays replace stored values. The merged record must satisfy all write rules. An upgrade of legacy content needs both title and music_template.
       properties: &dramaContentFields
+        title: { type: string, minLength: 1, maxLength: 300, description: "Plain, single-line title in the payload language, matching its line in music_template. Omit emoji, hashtags, and the brand suffix." }
         quote: &dramaContentBrief { type: string, minLength: 1, maxLength: 2000, pattern: '[^\s\u0085]' }
-        long_story: { type: string, minLength: 1, maxLength: 50000, pattern: '[^\s\u0085]' }
-        short_story: { type: string, minLength: 1, maxLength: 20000, pattern: '[^\s\u0085]' }
+        long_story: { type: string, minLength: 1, maxLength: 50000, pattern: '[^\s\u0085]', description: "Complete narrative only; omit publication formatting." }
+        short_story: { type: string, minLength: 1, maxLength: 20000, pattern: '[^\s\u0085]', description: "Short-form narrative only; omit publication formatting." }
+        music_template:
+          type: string
+          maxLength: 2000
+          pattern: '^🎬 [^\s][^\r\n\u0085\u2028\u2029]*\n[^\s][^\r\n\u0085\u2028\u2029]*\n\n🎵 [^\s][^\r\n\u0085\u2028\u2029]* — [^\s][^\r\n\u0085\u2028\u2029]*(?![\s\S])'
+          description: "Thai title, English title, blank line, and song credit, in that order in both languages. Use LF and no trailing newline or whitespace."
+          example: "🎬 ทุกก้าวยังมีความหมาย\nEvery Step Still Matters\n\n🎵 ยังไหว...ไปต่อ — THAM"
         pinned_comment: *dramaContentBrief
         tags: &dramaContentTags
           type: array
@@ -365,15 +372,28 @@ components:
     DramaContentCreate:
       type: object
       additionalProperties: false
-      description: Requires an active parent. Send exact plain text and approved hashtags; omit id and meta. Both combined hashtag sets must include a soundtrack artist nickname hashtag when a soundtrack is selected.
-      required: &dramaContentRequired [drama_trailer_id, language, quote, long_story, short_story, pinned_comment, tags, tags_short, tags_mandatory]
+      description: Requires an active parent. When a soundtrack is selected, the template must match the registered trailer titles, active song name and artist nickname; tags must include an artist nickname hashtag. The `story` alias is unsupported.
+      required: [drama_trailer_id, language, title, quote, long_story, short_story, music_template, pinned_comment, tags, tags_short, tags_mandatory]
       properties:
         <<: [*dramaContentIdentity, *dramaContentFields]
+    DramaContentStored:
+      type: object
+      additionalProperties: false
+      description: Legacy records may omit both title and music_template and retain their original narrative formatting.
+      required: [drama_trailer_id, language, quote, long_story, short_story, pinned_comment, tags, tags_short, tags_mandatory]
+      properties:
+        <<: [*dramaContentIdentity, *dramaContentFields]
+      oneOf:
+        - required: [title, music_template]
+        - not:
+            anyOf:
+              - required: [title]
+              - required: [music_template]
     DramaContentRecord:
       type: object
       required: [drama_content, meta, publication_tags]
       properties:
-        drama_content: { $ref: "#/components/schemas/DramaContentCreate" }
+        drama_content: { $ref: "#/components/schemas/DramaContentStored" }
         meta:
           type: object
           required: [object_key, etag, write_etag, size_bytes, uploaded_at, deleted_at, parent_deleted_at]
@@ -412,7 +432,6 @@ components:
           allOf:
             - $ref: "#/components/schemas/DramaContentRecord"
             - type: object
-              required: [story_text]
               properties:
                 story_text: { $ref: "#/components/schemas/DramaStoryText" }
     DramaStoryText:
@@ -421,15 +440,15 @@ components:
       properties:
         status:
           type: string
-          enum: [generated, pending, failed]
-          description: The independent synchronization result; the language JSON has been saved and verified.
+          enum: [generated, not_modified, pending, failed, migration_required]
+          description: The Thai-only synchronization result; the Thai JSON has been saved and verified. English writes omit story_text.
         object_key:
           type: string
           nullable: true
           example: drama/life-story-2569/every-step-still-matters/story.txt
         missing:
           type: array
-          items: { type: string, enum: [th, en, soundtrack, trailer] }
+          items: { type: string, enum: [th, trailer] }
         error:
           type: object
           nullable: true
@@ -442,7 +461,7 @@ components:
       example:
         status: pending
         object_key: drama/life-story-2569/every-step-still-matters/story.txt
-        missing: [en]
+        missing: [th]
         error: null
         etag: null
         size_bytes: null
@@ -1909,7 +1928,7 @@ paths:
                       object_key: { type: string }
                       valid: { type: boolean, enum: [true] }
         "201":
-          description: Created and verified R2 JSON, with a separate story.txt result.
+          description: Created and verified R2 JSON, with a separate story.txt result for Thai.
           headers:
             ETag: { schema: { type: string } }
             Location: { schema: { type: string } }
@@ -2071,7 +2090,7 @@ paths:
             schema: { $ref: "#/components/schemas/DramaContentPatch" }
       responses: &dramaContentMutationResponses
         "200":
-          description: Verified language JSON write with a separate story.txt result.
+          description: Verified JSON write, with a separate story.txt result for Thai.
           headers:
             ETag: { description: Strong write validator; equals meta.write_etag., schema: { type: string } }
           content:

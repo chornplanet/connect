@@ -786,24 +786,55 @@ database that has completed the R2 cutover, apply `0009` before deploying the Wo
 
 ### JSON and hashtags
 
-The nine fields below are required and serialized in this order as two-space
+The eleven fields below are required for new documents and full replacements
+and serialized in this order as two-space
 UTF-8 JSON (`application/json; charset=utf-8`). Extra fields are rejected.
 Quote and pinned comment are limited to 2,000 characters, long story to 50,000,
 short story to 20,000, and serialized JSON to 512 KiB. Text, line breaks, and
 Unicode are preserved. Render prose with context-appropriate escaping and tags
 separately.
 
-Thai example:
+| Field | Role |
+| --- | --- |
+| `drama_trailer_id`, `language` | Immutable trailer ID and exact payload language (`th` or `en`). |
+| `title` | Localized story title, up to 300 characters. Use one line without brand suffix, emoji, soundtrack, or hashtags. |
+| `quote` | Standalone quotation for publication. |
+| `long_story` | Complete narrative with its dialogue and paragraph breaks. `story` is unsupported. |
+| `short_story` | Concise narrative for YouTube Shorts, TikTok, and other short-form channels. |
+| `music_template` | The same Thai-first bilingual title and soundtrack block in both languages. |
+| `pinned_comment` | Standalone pinned comment for publication. |
+| `tags`, `tags_short`, `tags_mandatory` | Long-form, short-form, and common brand hashtags, respectively. |
+
+Keep the title, music block, pinned comment, and hashtags out of both narratives.
+`music_template` is a single JSON string with LF line breaks and no final
+newline, in this format:
+
+```text
+🎬 {Thai title}
+{English title}
+
+🎵 {song name} — {artist nickname}
+```
+
+The localized `title` must match its template line. With a selected soundtrack,
+both title lines must match the registered trailer, and the credit must use
+the active catalog song name and the artist’s English nickname (Thai fallback).
+For a trailer without a selected soundtrack, Connect validates format and
+title consistency; verify the credits before submission.
+
+Thai example for `POST /v1/drama/contents/th` (requires its matching trailer and soundtrack):
 
 ```json
 {
-  "drama_trailer_id": "example-trailer",
+  "drama_trailer_id": "every-step-still-matters",
   "language": "th",
+  "title": "ทุกก้าวยังมีความหมาย",
   "quote": "ยังมีความหวังเสมอ ❤️",
-  "long_story": "ฝนหยุดแล้ว\n\nพวกเขาเดินกลับบ้าน",
-  "short_story": "พวกเขาเดินกลับบ้าน ☀️",
+  "long_story": "กานต์ธรรู้สึกว่าทางกลับบ้านช่างไกลเหลือเกิน\n\nพลอยไพลินจึงชวนเขาค่อย ๆ เดินไปด้วยกัน",
+  "short_story": "ไม่ต้องเดินให้เร็ว แค่ค่อย ๆ ก้าวไปด้วยกันก็พอ 🤍",
+  "music_template": "🎬 ทุกก้าวยังมีความหมาย\nEvery Step Still Matters\n\n🎵 ยังไหว...ไปต่อ — THAM",
   "pinned_comment": "คุณจะเริ่มใหม่อย่างไร?",
-  "tags": ["#กำลังใจ", "#เริ่มต้นใหม่"],
+  "tags": ["#กำลังใจ", "#เริ่มต้นใหม่", "#THAM"],
   "tags_short": ["#กำลังใจ", "#เริ่มต้นใหม่", "#เรื่องเล่า", "#หนังสั้น"],
   "tags_mandatory": ["#ChornPlanetDrama"]
 }
@@ -811,8 +842,8 @@ Thai example:
 
 Hashtags start with `#`, contain a letter or number, and have no whitespace.
 Each input array is limited to 50 tags, each at most 100 characters.
-`tags_mandatory` must include `#ChornPlanetDrama`. With a soundtrack, both
-combined sets must contain a hashtag matching either registered artist
+`tags_mandatory` must include `#ChornPlanetDrama`. With a soundtrack,
+`tags` must contain a hashtag matching either registered artist
 nickname (case-insensitive, ignoring nickname whitespace). Website tags are
 `unique(tags + tags_mandatory)`; YouTube Shorts and TikTok use
 `unique(tags_short + tags_mandatory)`, which must contain exactly five tags.
@@ -826,7 +857,8 @@ relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
 for reads, plus `people:write` for writes. The read-only key can call read
 tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI is `2.2.0`; the MCP server and capability schema are `2.3.0`.
+REST/OpenAPI is `2.3.0`; the MCP server and capability schema are `2.4.0`.
+Creation clients must now supply `title` and `music_template`.
 
 | REST | MCP |
 | --- | --- |
@@ -847,19 +879,21 @@ to validate a payload and resolve the key without creating or reserving it.
 and includes deleted records. On `DUPLICATE_DRAMA_CONTENT`, read with
 `include_deleted=true` and review whether it should be restored.
 
-English example, for a trailer with the artist nickname `Artist`. For MCP
+English example for `POST /v1/drama/contents/en`. For MCP
 create, wrap the Thai or English document in `{ "drama_content": … }`.
 
 ```json
 {
-  "drama_trailer_id": "example-trailer",
+  "drama_trailer_id": "every-step-still-matters",
   "language": "en",
+  "title": "Every Step Still Matters",
   "quote": "“There is still hope.”",
-  "long_story": "The rain stopped.\n\nThey went home. ☀️",
-  "short_story": "They went home. ☀️\n🎬 Example Trailer\n🎵 First Light — Artist",
+  "long_story": "The walk home felt too far for Kanthon.\n\nPloypailin asked him to take it one step at a time with her.",
+  "short_story": "There is no need to hurry. We can take the next step together. 🤍",
+  "music_template": "🎬 ทุกก้าวยังมีความหมาย\nEvery Step Still Matters\n\n🎵 ยังไหว...ไปต่อ — THAM",
   "pinned_comment": "What would you do? 🤍",
-  "tags": ["#NewBeginnings", "#Artist"],
-  "tags_short": ["#ExampleTrailer", "#NewBeginnings", "#Shorts", "#Artist"],
+  "tags": ["#NewBeginnings", "#THAM"],
+  "tags_short": ["#EveryStepStillMatters", "#NewBeginnings", "#Shorts", "#Encouragement"],
   "tags_mandatory": ["#ChornPlanetDrama"]
 }
 ```
@@ -911,62 +945,56 @@ drama/life-story-{trailer.year + 543}/{drama_trailer_id}/en.json
 drama/life-story-{trailer.year + 543}/{drama_trailer_id}/story.txt
 ```
 
-`story.txt` is generated automatically when both language documents are
-active and the trailer has an active catalog song with an active artist.
-Either language can be created first. The file uses UTF-8 without a BOM, LF
+`story.txt` is generated as soon as canonical Thai content is saved.
+English content is independent and its writes leave the story object alone.
+The file uses UTF-8 without a BOM, LF
 line endings, `Content-Type: text/plain; charset=utf-8`, and
 `Content-Language: th`. It has a final LF:
 
 ```text
 title:
-{title_th}
+{th.title}
 
 story:
 
-{Thai long_story}
+{th.long_story}
 
-🎬 {title_th}
-{title_en}
-
-🎵 {song_name} — {artist nickname}
+{th.music_template}
 
 tags:
 {Thai website hashtags separated by single spaces}
 ```
 
-The titles come from the D1 Drama Trailer. The song name comes from Songs;
-the artist credit uses the linked People record’s English nickname, falling
-back to its Thai nickname. Author `long_story` as narrative. When a stored
-narrative already has a `title:` / `story:` header or an identifiable
-publication footer, Connect replaces that formatting in the text file.
-It preserves internal paragraph breaks, normalizes line endings, and keeps
-the source JSON intact. Hashtags are the first occurrence of each entry in
-Thai `tags` followed by `tags_mandatory`. Quote, short story, pinned comment,
-and `tags_short` are excluded.
+Connect uses the template string once, preserving internal narrative
+paragraph breaks and normalizing line endings for the text file. Hashtags
+are the first occurrence of each entry in Thai `tags` followed by
+`tags_mandatory`. Quote, short story, pinned comment, and `tags_short`
+are excluded.
 
-The per-trailer write coordinator synchronizes the file on content create,
-update, delete and restore, and on trailer title/soundtrack changes, delete
-and restore. It removes the file if either content document or the trailer
-is deleted, or if synchronization finds a missing soundtrack. Trailer
-writes keep their existing response; story failures are logged. After a
-direct Song or People edit, re-save either language document to refresh its
-soundtrack credit.
+The per-trailer write coordinator synchronizes the file on Thai create,
+update, delete and restore, and on trailer delete and restore. It removes
+the file when Thai content or the trailer is deleted. Trailer writes keep
+their existing response; story failures are logged. After a title, song or
+artist edit, update the stored Thai title and template as appropriate to
+refresh the file.
 
-Content write responses add `data.story_text`; GET, list and validation-only
+Thai write responses include `data.story_text`; English writes, GET, list and validation-only
 responses retain their existing shape. HTTP `201` or `200` confirms the
 language JSON write; check the separate story result:
 
 | `story_text.status` | Meaning |
 | --- | --- |
 | `generated` | The file was written and read back. `etag` and `size_bytes` describe the verified R2 object. |
-| `pending` | A dependency is missing or inactive; `missing` identifies `th`, `en`, `soundtrack`, or `trailer`. |
+| `not_modified` | The existing file already matches the expected bytes and metadata. |
+| `pending` | The Thai document or trailer is inactive; `missing` identifies `th` or `trailer`. |
 | `failed` | The JSON write succeeded, but the file could not be synchronized. `error` contains a code and message. An earlier copy may still exist. |
+| `migration_required` | Thai content is legacy and needs a reviewed upgrade before it can generate the file. |
 
 `object_key` identifies the derived object when its path can be resolved.
 For `failed`, review the current JSON and retry a `PUT` with that document
 and its latest `meta.write_etag`. A duplicate `POST` still returns `409`.
 Replaying `PUT` with the same document and a fresh validator writes the same
-story bytes to the same key.
+story bytes without replacing an identical story object.
 
 Local example (set `API_TOKEN` securely and use canonical JSON files):
 
@@ -983,6 +1011,35 @@ curl --fail-with-body -X PUT -H "Authorization: Bearer $API_TOKEN" \
 ```
 
 ### Migration, registration, and legacy cutover
+
+Legacy R2 objects missing both new fields remain readable with their original
+text and allow delete and restore. `PATCH` without both fields on a legacy
+object returns `409 DRAMA_CONTENT_MIGRATION_REQUIRED`. An ETag-guarded
+canonical `PUT` or a complete upgrade patch can add the fields and move
+embedded publication blocks out of the narratives. If you get
+`VALIDATION_ERROR`, review its field paths: use `long_story` (never `story`),
+provide both fields, move the publication block to `music_template`, and
+verify the trailer titles and soundtrack credit. Matching artist hashtags
+belong in `tags`.
+
+Use `scripts/migrate-drama-content.mjs` to dry-run an explicitly selected
+trailer through REST. Review the proposed values, removed footer text and
+narrative lengths before an authorized `--apply`. The tool skips deleted
+records, does not invent metadata, and stops work on a document when it
+encounters ambiguous content or a write conflict. It applies Thai first
+using the current strong write ETag and verifies each successful replacement.
+
+```sh
+node scripts/migrate-drama-content.mjs --trailer the-day-no-one-sees-us
+# After review, use the same command with --apply on the approved origin.
+```
+
+Deploy the read-compatible Worker and verify legacy reads before any
+production upgrade. After canonical objects have been written, use a
+read-compatible version for recovery; Connect 2.3.0 does not accept the
+new fields on reads.
+
+For historical D1-to-R2 cutovers:
 
 Run `pnpm db:migrate:local` and the checks below. For the authorized R2 cutover,
 check both legacy D1 tables, take a private export and Time Travel bookmark,

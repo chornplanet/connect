@@ -16,7 +16,7 @@
 - Keep roles extensible: validate the slug format without enumerating role values.
 - Songs reference `population.people_id`. Create and change songs through REST or MCP so D1 records each version in `song_change_log`.
 - Drama Trailers reference existing Drama cast and catalog songs. Write through REST or MCP to keep cast order, versions, and `drama_trailer_change_log` consistent.
-- Treat `story.txt` as a derived R2 object. Generate it through the per-trailer write coordinator using the D1 trailer titles and soundtrack credit, Thai `long_story`, and Thai website hashtags (`tags` plus `tags_mandatory`). Keep the language JSON contract and `data_path` intact. Check `story_text.status` on content writes before reporting the file as saved.
+- Treat `story.txt` as a derived R2 object. Generate it through the per-trailer coordinator from the saved Thai `title`, `long_story`, `music_template`, and website hashtags (`tags` plus `tags_mandatory`). English writes are independent. Verify the template against D1 when a soundtrack is selected. Preserve `data_path`, keep legacy JSON readable, and upgrade it only through a reviewed ETag-guarded write. Check `story_text.status` before reporting the file as saved.
 
 ## AI integrations
 
