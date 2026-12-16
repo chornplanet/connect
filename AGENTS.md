@@ -26,22 +26,53 @@
 - Verify existing records and entity relationships before writing. For Drama, check that cast members are active and `is_drama=true`, and that any selected song is active. Check for duplicates before create and fetch the current record version before updates. Re-read and review on a version conflict.
 - Verify persisted data after a successful write and only then report completion. Report unsupported capabilities, missing input, or unsuccessful calls explicitly instead of submitting speculative data.
 
-## Domain-based MCP Architecture
+## Wondergate Architecture
 
-Chorn Planet Connect uses domain-specific MCP endpoints to reduce tool context
-overhead, establish clear boundaries for AI applications, and support expansion.
+Chorn Planet Wondergate is the canonical MCP product for AI and System
+Intelligence (SI) integrations. Wondergate uses domain-based catalogs to reduce
+tool context overhead, establish clear boundaries, and support expansion
+without duplicating handlers.
 
-- Assign each tool to its business domain. Each dedicated endpoint has its own
-  catalog and may expose at most 28 tools, including capability discovery.
-- Reuse handlers, validation, authentication, authorization, and data-access
-  services. Resolve cross-domain relationships through shared services and
-  verified identifiers.
-- Use REST for application-to-application communication and MCP for AI and
-  System Intelligence (SI) integrations.
-- D1 is the source of truth for structured master data. R2 is authoritative for
-  designated content documents and media. Do not duplicate authoritative stores.
-- Apply this standard to new domains. Preserve compatibility where practical;
-  `/mcp` remains the legacy aggregate and is exempt from the domain limit.
+- Canonical MCP endpoints live under `/wondergate/<catalog>`. There is no
+  `/wondergate` aggregate endpoint, wildcard route, legacy alias, redirect, or
+  catch-all MCP route. Register each endpoint explicitly.
+- Target catalogs and tool ceilings, including `get_connect_capabilities`:
+  People 10, Music 10, Drama 19, Drama Trailers 10, and Drama Contents 10.
+  Every endpoint may expose at most 28 registered tools, including capability
+  discovery.
+- Each endpoint has a distinct MCP server identity:
+  `chorn-planet-wondergate-people`, `chorn-planet-wondergate-music`,
+  `chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`,
+  and `chorn-planet-wondergate-drama-contents`. Never reuse a legacy identity.
+- Define every tool once in the canonical registry with shared validation,
+  execution, and services. Endpoint catalogs select from that registry; do not
+  duplicate canonical tool handlers. Resolve cross-domain relationships through
+  shared services and verified identifiers.
+- Share one OAuth issuer and implementation across endpoints, but use each
+  exact endpoint URL as its canonical OAuth resource. Bind access tokens and
+  refresh grants to the exact resource with no implicit default or legacy-grant
+  fallback. Wondergate endpoints use the dedicated Wondergate GitHub OAuth
+  application (`WONDERGATE_GITHUB_CLIENT_ID` and
+  `WONDERGATE_GITHUB_CLIENT_SECRET`) and callback
+  `/wondergate/oauth/github/callback`; never fall back to legacy Connect
+  credentials. Legacy Connect endpoints use the legacy GitHub OAuth application
+  and `/oauth/github/callback` only during migration.
+- Preserve REST API contracts, D1 and R2 data, identifiers, services,
+  validation, soft-delete/restore, and publication behavior. Wondergate routing
+  introduces no database migration or additional storage.
+- Use REST for application-to-application communication and MCP for AI and SI
+  integrations. D1 is the source of truth for structured master data. R2 is
+  authoritative for designated content documents and media. Do not duplicate
+  authoritative stores.
+- Keep structured diagnostics lightweight and safe. Log request IDs, endpoint
+  metadata, tool names, counts, statuses, sanitized resource URLs, and error
+  codes only. Never log tokens, authorization codes, secrets, cookies, headers,
+  payloads, or user data.
+- Roll out Wondergate sequentially and change catalog visibility only after
+  direct MCP verification and actual ChatGPT verification for the approved
+  phase. Direct MCP tests never establish ChatGPT integration. Do not remove
+  legacy `/mcp` endpoints, OAuth resources, secrets, or configuration until the
+  approved cutover phase.
 
 This is a permanent architectural decision, regardless of how OpenAI Support
 Case #22946923 is resolved.

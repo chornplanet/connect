@@ -7,8 +7,10 @@ import {
 import { readRequestBody } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { AppEnv } from "../types/env";
-import { administratorScopes, AUTHORIZE_PATH, CALLBACK_PATH, READ_SCOPE, WRITE_SCOPE } from "./auth";
-import { mcpEndpoint } from "./domains";
+import { administratorScopes, AUTHORIZE_PATH, CALLBACK_PATH, READ_SCOPE, WONDERGATE_CALLBACK_PATH, WRITE_SCOPE } from "./auth";
+import { productIdentity } from "./capabilities";
+import { logMcpDiagnostic } from "./diagnostics";
+import { mcpEndpoint, type McpProduct } from "./domains";
 
 const identity = z.object({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 const accessToken = z.object({ access_token: z.string().min(1) });
@@ -18,7 +20,7 @@ const githubTokenError = z.object({
 
 type CallbackDenial = {
   reason: "github_authorization_incomplete" | "github_code_exchange" | "github_user_lookup"
-    | "github_admin_not_allowed" | "github_admin_scope_denied";
+    | "github_admin_not_allowed" | "github_admin_scope_denied" | "github_upstream_provider_mismatch";
   status?: number;
   github_error?: z.infer<typeof githubTokenError>["error"];
 };
@@ -34,6 +36,27 @@ function redirect(location: string, headers = new Headers()) {
   return new Response(null, { status: 302, headers });
 }
 
+function endpointForResource(resource: string | undefined) {
+  if (!resource) return;
+  try {
+    return mcpEndpoint(new URL(resource).pathname);
+  } catch {
+    return;
+  }
+}
+
+function upstreamConfiguration(env: AppEnv, provider: McpProduct, origin: string) {
+  const callback = `${origin}${provider === "wondergate" ? WONDERGATE_CALLBACK_PATH : CALLBACK_PATH}`;
+  if (provider === "wondergate") {
+    const clientId = env.WONDERGATE_GITHUB_CLIENT_ID;
+    const clientSecret = env.WONDERGATE_GITHUB_CLIENT_SECRET;
+    return clientId && clientSecret ? { clientId, clientSecret, callback } : undefined;
+  }
+  const clientId = env.GITHUB_CLIENT_ID;
+  const clientSecret = env.GITHUB_CLIENT_SECRET;
+  return clientId && clientSecret ? { clientId, clientSecret, callback } : undefined;
+}
+
 async function showConsent(request: Request, oauth: OAuthHelpers) {
   const authorization = await oauth.parseAuthRequest(request);
   const scopes = authorization.scope.length ? authorization.scope : [READ_SCOPE];
@@ -45,6 +68,11 @@ async function showConsent(request: Request, oauth: OAuthHelpers) {
   }
 
   authorization.scope = scopes;
+  const endpoint = endpointForResource(authorization.resource);
+  if (!endpoint) {
+    return redirect(authorizationErrorRedirect(authorization, "invalid_target", "Use an active MCP endpoint resource."));
+  }
+  const brand = productIdentity[endpoint.product];
   const details = await oauth.describeConsent(authorization);
   const consent = await oauth.beginConsent(authorization);
   consent.headers.set("Content-Type", "text/html; charset=utf-8");
@@ -53,13 +81,17 @@ async function showConsent(request: Request, oauth: OAuthHelpers) {
   const publisher = details.clientDomain
     ? `Published by <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : "This app registered itself; its name is not verified.";
-  const domain = authorization.resource ? mcpEndpoint(new URL(authorization.resource).pathname)?.domain : undefined;
+  const catalog = endpoint.domain === "legacy"
+    ? "This connector can access People, Music, and Drama."
+    : `This connector accesses the ${escapeHtml(endpoint.domain)}${endpoint.subdomain ? ` ${escapeHtml(endpoint.subdomain)}` : ""} catalog only.`;
+  const tagline = brand.tagline ? `<p>${escapeHtml(brand.tagline)}</p>` : "";
 
   return new Response(`<!doctype html>
 <html lang="en"><meta charset="utf-8">
-<title>Authorize Chorn Planet Connect</title>
-<h1>Allow ${escapeHtml(details.clientName)} to access Chorn Planet Connect?</h1>
-<p>${!domain || domain === "legacy" ? "This connector can access People, Music, and Drama." : `This connector accesses the ${escapeHtml(domain)} catalog only.`}</p>
+<title>Authorize ${escapeHtml(brand.name)}</title>
+<h1>Allow ${escapeHtml(details.clientName)} to access ${escapeHtml(brand.name)}?</h1>
+${tagline}
+<p>${catalog}</p>
 <p>${publisher} The sign-in response will be sent to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? "<p>Continue only if you started this sign-in from an app on your computer.</p>" : ""}
 <p>Requested permissions: ${escapeHtml(scopes.join(", "))}.</p>
@@ -70,7 +102,7 @@ ${details.redirectIsLoopback ? "<p>Continue only if you started this sign-in fro
 </form></html>`, { headers: consent.headers });
 }
 
-async function startGitHub(request: Request, oauth: OAuthHelpers, clientId: string, callback: string) {
+async function startGitHub(request: Request, env: AppEnv, oauth: OAuthHelpers, origin: string) {
   if (request.headers.get("Content-Type")?.split(";")[0] !== "application/x-www-form-urlencoded") {
     return new Response(null, { status: 415 });
   }
@@ -84,20 +116,28 @@ async function startGitHub(request: Request, oauth: OAuthHelpers, clientId: stri
     return redirect(denied.redirectTo, denied.headers);
   }
 
-  // The approved scopes come from the stored request, never from the form.
+  // The approved scopes and resource come from the stored request, never from the form.
   const approved = await oauth.approveConsent(request, handle);
+  const endpoint = endpointForResource(approved.request.resource);
+  if (!endpoint) {
+    return redirect(authorizationErrorRedirect(approved.request, "invalid_target", "Use an active MCP endpoint resource."));
+  }
+  const provider = endpoint.product;
+  const config = upstreamConfiguration(env, provider, origin);
+  if (!config) return new Response("GitHub sign-in is unavailable.", { status: 503 });
+
   const verifier = crypto.randomUUID() + crypto.randomUUID();
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
     .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
   const { state, headers } = await oauth.beginUpstream(approved.request, {
-    data: { verifier },
+    data: { verifier, provider },
     headers: approved.headers,
   });
   const url = new URL("https://github.com/login/oauth/authorize");
   url.search = new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: callback,
+    client_id: config.clientId,
+    redirect_uri: config.callback,
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -106,7 +146,7 @@ async function startGitHub(request: Request, oauth: OAuthHelpers, clientId: stri
   return redirect(url.href, headers);
 }
 
-async function githubUserId(credentials: URLSearchParams): Promise<{ userId: string } | CallbackDenial> {
+async function githubUserId(credentials: URLSearchParams, userAgent: string): Promise<{ userId: string } | CallbackDenial> {
   let stage: "github_code_exchange" | "github_user_lookup" = "github_code_exchange";
   try {
     const exchange = await fetch("https://github.com/login/oauth/access_token", {
@@ -128,7 +168,7 @@ async function githubUserId(credentials: URLSearchParams): Promise<{ userId: str
       headers: {
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token.data.access_token}`,
-        "User-Agent": "Chorn-Planet-Connect",
+        "User-Agent": userAgent,
       },
       redirect: "error",
       signal: AbortSignal.timeout(8000),
@@ -148,32 +188,42 @@ export async function githubAuthorization(
   oauth: OAuthHelpers,
   origin: string,
   requestId: string,
+  callbackProvider?: McpProduct,
 ) {
-  const { GITHUB_CLIENT_ID: clientId, GITHUB_CLIENT_SECRET: clientSecret } = env;
-  if (!clientId || !clientSecret) return new Response("GitHub sign-in is unavailable.", { status: 503 });
-  const callback = `${origin}${CALLBACK_PATH}`;
   const url = new URL(request.url);
 
   try {
     if (url.pathname === AUTHORIZE_PATH) {
-      return request.method === "GET" ? await showConsent(request, oauth) : await startGitHub(request, oauth, clientId, callback);
+      return request.method === "GET"
+        ? await showConsent(request, oauth)
+        : await startGitHub(request, env, oauth, origin);
     }
 
-    const pending = await oauth.finishUpstream<{ verifier: string }>(request);
+    const provider = callbackProvider ?? "connect";
+    const config = upstreamConfiguration(env, provider, origin);
+    if (!config) return new Response("GitHub sign-in is unavailable.", { status: 503 });
+    const pending = await oauth.finishUpstream<{ verifier: string; provider: McpProduct }>(request);
     const code = url.searchParams.get("code");
     const deny = (diagnostic: CallbackDenial) => {
-      console.warn("GitHub OAuth callback denied.", { request_id: requestId, ...diagnostic });
+      logMcpDiagnostic(env, "oauth.upstream", {
+        request_id: requestId,
+        provider,
+        reason: diagnostic.reason,
+        status: diagnostic.status,
+        github_error: diagnostic.github_error,
+      });
       return redirect(authorizationErrorRedirect(pending.request, "access_denied"), pending.headers);
     };
+    if (pending.data.provider !== provider) return deny({ reason: "github_upstream_provider_mismatch" });
     if (!code || url.searchParams.has("error")) return deny({ reason: "github_authorization_incomplete" });
 
     const result = await githubUserId(new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
+      client_id: config.clientId,
+      client_secret: config.clientSecret,
       code,
-      redirect_uri: callback,
+      redirect_uri: config.callback,
       code_verifier: pending.data.verifier,
-    }));
+    }), provider === "wondergate" ? "Chorn-Planet-Wondergate" : "Chorn-Planet-Connect");
     if ("reason" in result) return deny(result);
 
     const allowed = administratorScopes(env, result.userId);

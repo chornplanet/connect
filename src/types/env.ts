@@ -6,11 +6,14 @@ export interface AppEnv {
   DRAMA_ASSET_BUCKET?: R2Bucket;
   DRAMA_WRITES: DurableObjectNamespace<DramaWrites>;
   API_TOKEN: string;
-  MCP_RESOURCE_URL?: string;
+  MCP_PUBLIC_ORIGIN?: string;
+  MCP_DIAGNOSTICS?: string;
   OAUTH_KV: KVNamespace;
   OAUTH_RATE_LIMITER: RateLimit;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  WONDERGATE_GITHUB_CLIENT_ID?: string;
+  WONDERGATE_GITHUB_CLIENT_SECRET?: string;
   MCP_GITHUB_ADMINS?: string;
   MCP_DOT_READ_TOKEN?: string;
   MCP_ALLOWED_ORIGINS?: string;

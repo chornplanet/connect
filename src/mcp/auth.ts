@@ -12,16 +12,18 @@ export const AUTHORIZE_PATH = "/oauth/authorize";
 export const TOKEN_PATH = "/oauth/token";
 export const REGISTER_PATH = "/oauth/register";
 export const CALLBACK_PATH = "/oauth/github/callback";
-const PRODUCTION_RESOURCE = "https://connect.chornplanet.com/mcp";
+export const WONDERGATE_CALLBACK_PATH = "/wondergate/oauth/github/callback";
+const PRODUCTION_ORIGIN = "https://connect.chornplanet.com";
 const adminPolicy = z.record(z.string().regex(/^[1-9][0-9]*$/), z.enum(["read", "write"]));
 
-export function resourceUrl(env: AppEnv): URL | undefined {
+export function publicOrigin(env: AppEnv): URL | undefined {
   try {
-    const value = env.MCP_RESOURCE_URL ?? PRODUCTION_RESOURCE;
+    const value = env.MCP_PUBLIC_ORIGIN ?? PRODUCTION_ORIGIN;
     const url = new URL(value);
     const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
     if (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) return;
-    if (`${url.origin}/mcp` === value) return url;
+    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return;
+    return new URL(url.origin);
   } catch {
     return;
   }
@@ -39,13 +41,11 @@ export function administratorScopes(env: AppEnv, id: string): string[] {
   return [];
 }
 
-export function authorizationServer(resource: URL) {
-  const legacy = new URL("/mcp", resource).href;
+export function authorizationServer(origin: URL) {
+  const base = new URL(origin.origin);
   return new OAuthAuthorizationServer<AppEnv>({
-    issuer: resource.origin,
-    resources: mcpPaths.map((path) => new URL(path, resource).href),
-    defaultResource: legacy,
-    legacyGrantResource: legacy,
+    issuer: base.origin,
+    resources: mcpPaths.map((path) => new URL(path, base).href),
     authorizeEndpoint: AUTHORIZE_PATH,
     tokenEndpoint: TOKEN_PATH,
     clientRegistrationEndpoint: REGISTER_PATH,
@@ -96,13 +96,15 @@ export async function authenticateMcp(request: Request, env: AppEnv, resource: U
       headers: { "WWW-Authenticate": `Bearer resource_metadata="${resourceMetadataUrl}", scope="${READ_SCOPE}"` },
     });
   }
+  const origin = publicOrigin(env);
+  if (!origin) return new Response(null, { status: 503 });
   const verify = requireBearerAuth({
     requiredScopes: [READ_SCOPE],
     resourceMetadataUrl,
     verifier: {
       async verifyAccessToken(token) {
         const validated = token.length <= 8192
-          ? await authorizationServer(resource).validateToken(resource.href, token, env)
+          ? await authorizationServer(origin).validateToken(resource.href, token, env)
           : null;
         const allowed = validated ? administratorScopes(env, validated.userId) : [];
         if (!validated || !allowed.includes(READ_SCOPE)) {
@@ -121,3 +123,5 @@ export async function authenticateMcp(request: Request, env: AppEnv, resource: U
   const auth = await verify(request);
   return auth instanceof Response ? auth : { kind: "oauth", auth } as const;
 }
+
+export { PRODUCTION_ORIGIN };

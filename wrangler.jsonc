@@ -19,7 +19,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "vars": {
-    "MCP_ALLOWED_ORIGINS": "https://chatgpt.com"
+    "MCP_ALLOWED_ORIGINS": "https://chatgpt.com",
+    "MCP_DIAGNOSTICS": "on"
   },
   "observability": {
     "enabled": true,
