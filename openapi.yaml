@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Chorn Planet Connect API
-  version: 2.5.0
+  version: 3.0.0
   description: |
     Cloudflare D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
     Cloudflare R2 is the source of truth for Drama Page and Drama Contents JSON and stores

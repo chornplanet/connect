@@ -15,6 +15,7 @@ export default defineConfig({
           r2Buckets: ["DRAMA_CONTENT_BUCKET", "DRAMA_ASSET_BUCKET"],
           bindings: {
             API_TOKEN: "test-token",
+            MCP_DIAGNOSTICS: "off",
             TEST_MIGRATIONS: migrations,
           },
         },

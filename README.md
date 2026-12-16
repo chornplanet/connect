@@ -3,9 +3,11 @@
 Cloudflare Worker for Chorn Planet People, Songs, Drama Pages, Drama Trailers, and Drama Contents.
 
 D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
-R2 is the source of truth for Drama Page and Drama Contents JSON. Applications use REST and AI clients use domain-specific MCP endpoints;
-both use the same validation and services. People mutations feed cursor-based
-synchronization; Songs and Drama Trailers keep their atomic audit history in D1.
+R2 is the source of truth for Drama Page and Drama Contents JSON. Applications
+use REST and AI clients use domain-specific MCP endpoints under Chorn Planet
+Wondergate (Phase 1) and, during migration, legacy Connect; all use the same
+validation and services. People mutations feed cursor-based synchronization;
+Songs and Drama Trailers keep their atomic audit history in D1.
 
 ## Requirements
 
@@ -57,15 +59,31 @@ Worker secret/environment binding and are never returned in responses.
 
 ## MCP
 
-Use Streamable HTTP with the endpoint for the integration's domain. The same
-Worker serves them all, with shared validation and business services.
+Chorn Planet Wondergate is the canonical MCP product for AI and System
+Intelligence integrations. Use Streamable HTTP with the exact endpoint URL for
+the integration's catalog. The same Worker serves every endpoint with shared
+validation and business services.
 
 | Connector | URL | OAuth tools | Read-only key tools |
 | --- | --- | ---: | ---: |
-| Chorn Planet People | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
-| Chorn Planet Music | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
-| Chorn Planet Drama | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
+| Chorn Planet Wondergate — People (Phase 1) | `https://connect.chornplanet.com/wondergate/people` | 2 | 2 |
+| Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
+| Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
+| Chorn Planet Drama (legacy) | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
 | Chorn Planet Connect — Legacy | `https://connect.chornplanet.com/mcp` | 37 | 22 |
+
+Wondergate Phase 1 exposes only `get_person` and `get_connect_capabilities`
+with the server identity `chorn-planet-wondergate-people` and Wondergate product
+identity (`One Gate. Infinite Worlds.`). Later approved phases add Music,
+Drama, Drama Trailers, and Drama Contents catalogs only after direct MCP and
+actual ChatGPT verification of the preceding phase. Wondergate has no
+`/wondergate` aggregate endpoint, wildcard route, alias, or redirect. Each
+endpoint may register at most 28 tools including `get_connect_capabilities`;
+target catalog counts are People 10, Music 10, Drama 19, Drama Trailers 10,
+and Drama Contents 10. The distinct server identities are
+`chorn-planet-wondergate-people`, `chorn-planet-wondergate-music`,
+`chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`, and
+`chorn-planet-wondergate-drama-contents`.
 
 People manages the [People registry](#people-tools), Music manages the [Songs
 catalog](#songs), and Drama manages present-world [Drama Trailers](#drama-trailers)
@@ -77,10 +95,12 @@ documents stay in R2.
 Dedicated endpoints have a permanent 28-tool limit, including discovery, to
 reduce tool context overhead and keep unrelated operations out of integrations.
 This is a Connect standard independent of OpenAI Support Case #22946923.
-Prefer domain endpoints for new ChatGPT, Codex, Dot, and System Intelligence
-integrations. The backward-compatible `/mcp` aggregate is exempt from the limit.
-When a domain approaches 28, review its responsibilities and consider a
-dedicated subdomain.
+Prefer Wondergate endpoints for new ChatGPT, Codex, Dot, and System
+Intelligence integrations. Legacy domain endpoints and the backward-compatible
+`/mcp` aggregate remain temporarily available only during the approved
+migration; `/mcp` is exempt from the limit. Wondergate removes the legacy MCP
+configuration and endpoints only at the approved cutover. When a catalog
+approaches its ceiling, review its responsibilities before expanding it.
 
 ### Discover tools and schemas
 
@@ -98,15 +118,25 @@ The server advertises `tools.listChanged: false` because it has no persistent
 stream to send `notifications/tools/list_changed`.
 
 Call `get_connect_capabilities` with `{}` for the current catalog and contracts.
-Dedicated endpoints reject unrelated `domain` filters. The legacy endpoint
-still supports filters such as `{"domain":"drama"}`; the Music tool group's
-filter remains `"songs"`. Capabilities report `active_domain`,
-`max_tool_count`, `registered_tool_count`, versions, and whether the current
-credential authorizes each listed tool. The count is for the full endpoint
-catalog under that credential, before any optional legacy filter. The contract is generated from the same Zod
-schemas used by the tools. MCP schema version follows the server version.
-D1 records use `meta.version`; Drama Contents uses `meta.write_etag`. Applications can
-use [`openapi.yaml`](./openapi.yaml) for the REST contract.
+Dedicated endpoints reject unrelated `domain` filters. The legacy aggregate
+endpoint still supports filters such as `{"domain":"drama"}`; the Music tool
+group's filter accepts `"music"` or `"songs"`. Capabilities report `product`,
+`product_name`, `server`, `mcp_server_name`, `active_domain`,
+`active_subdomain`, `canonical_resource`, `max_tool_count`,
+`registered_tool_count`, versions, and whether the current credential
+authorizes each listed tool. The count is for the full endpoint catalog under
+that credential, before any optional legacy filter. The contract is generated
+from the same Zod schemas used by the tools. MCP schema version follows the
+server version (`3.0.0` in this release; REST contract behavior is unchanged).
+D1 records use `meta.version`; Drama Contents uses `meta.write_etag`.
+Applications can use [`openapi.yaml`](./openapi.yaml) for the REST contract.
+
+Structured MCP and OAuth diagnostics are controlled by `MCP_DIAGNOSTICS`
+(`on` in `wrangler.jsonc`; set `off` to disable). Enabled logs are JSON records
+with request IDs, endpoint metadata, MCP methods, tool names, tool counts,
+statuses, sanitized OAuth resource URLs, and error codes. They never contain
+tokens, authorization codes, secrets, cookies, headers, payloads, or input
+data.
 
 The OAuth token needs `people:read` to list or call tools and `people:write` in addition
 to execute writes. Read-scope OAuth clients can see write tools with their
@@ -115,34 +145,45 @@ separate read-only `X-API-Key` catalogs omit writes.
 
 #### Install in ChatGPT
 
-Add a custom MCP connector for each domain URL above, select OAuth, and
-complete GitHub authorization separately for each. In a new conversation,
-select the connector and try `get_connect_capabilities` with `{}` and a
-read operation. For Drama, use `get_bilingual_drama_content` with
-`{"drama_trailer_id":"the-day-no-one-sees-us"}`.
+Add a custom MCP connector for the exact endpoint URL above, select OAuth, and
+complete GitHub authorization separately for each connector. Wondergate
+endpoints use the dedicated Wondergate GitHub OAuth application; legacy
+endpoints continue to use the legacy Connect application during migration. In
+a new conversation, select the connector and try `get_connect_capabilities`
+with `{}` and a read operation. For Wondergate People Phase 1, use `get_person`
+with a verified `people_id`; for legacy Drama, use
+`get_bilingual_drama_content` with
+`{"drama_trailer_id":"the-day-no-one-sees-us"}`. Direct MCP checks and actual
+ChatGPT discovery/callability verification are separate rollout gates; do not
+treat one as proof of the other.
 
 #### Troubleshoot a stale ChatGPT catalog
 
 1. Connect an independent Streamable HTTP client, such as
    [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector), to
    the exact endpoint URL using OAuth. Record the negotiated protocol, server
-   version, tool count, and any `nextCursor` from `tools/list`. Compare the
-   listed Drama names and schemas with `get_connect_capabilities` using
-   `{}` on the same domain connection. Confirm that
-   `get_bilingual_drama_content` can read `the-day-no-one-sees-us`.
-2. A 28-tool catalog matches the release before Drama Contents. If the direct
-   authenticated response has 37 tools but ChatGPT has 28, check the installed
-   connector instance, workspace approval and tool toggles, and whether the
-   workspace plugin uses
+   name and version, tool count, and any `nextCursor` from `tools/list`.
+   Compare the listed tools and schemas with `get_connect_capabilities` using
+   `{}` on the same connection. Wondergate People Phase 1 must list exactly
+   `get_person` and `get_connect_capabilities` with server
+   `chorn-planet-wondergate-people` version `3.0.0`. Legacy Drama must list 19
+   tools and can read `the-day-no-one-sees-us`.
+2. A 28-tool legacy catalog matches the release before Drama Contents. If the
+   direct authenticated response has the expected count but ChatGPT differs,
+   check the installed connector instance, workspace approval and tool
+   toggles, and whether the workspace plugin uses
    [dynamic discovery or a shared tool list](https://learn.chatgpt.com/docs/enterprise/apps-and-connectors#manage-dynamic-tools).
    `get_connect_capabilities` can reflect a live server even when a connector's
    callable catalog is older.
-3. Refresh the specific connector's metadata through its plugin settings
-   (or the workspace admin settings for a shared list). Confirm the nine
-   Drama Contents tools in the UI, then start a new conversation and invoke
-   a read tool. If a refresh has already failed and the direct catalog is
-   correct, record both tool counts and the negotiated protocol for connector
-   support. A server response alone does not verify the ChatGPT UI.
+3. Refresh the specific connector's metadata through its plugin settings (or
+   the workspace admin settings for a shared list). Confirm the expected tools
+   in the UI, then start a new conversation and invoke a read tool. If a
+   refresh has already failed and the direct catalog is correct, record both
+   tool counts and the negotiated protocol for connector support.
+4. With `MCP_DIAGNOSTICS=on`, inspect Worker logs for the request ID from
+   `mcp.request` and `oauth.request` records. Logs contain safe metadata only;
+   never add tokens, codes, cookies, headers, or payloads to diagnostic output.
+   A server response alone does not verify the ChatGPT UI.
 
 ### People tools
 
@@ -166,57 +207,76 @@ and MCP readers.
 
 ### Client authentication
 
-- **ChatGPT and Codex:** Select OAuth for the MCP URL and sign in through GitHub.
-  The Worker issues and verifies its own resource-bound tokens using Workers
-  OAuth Provider and `OAUTH_KV`. It supports authorization code with S256 PKCE,
-  Client ID Metadata Documents (CIMD), and Dynamic Client Registration (DCR).
-  The issuer is shared at `/.well-known/oauth-authorization-server`. Each
-  endpoint has its own protected-resource metadata, for example
-  `/.well-known/oauth-protected-resource/mcp/drama`. Pass the exact MCP URL
-  as the OAuth `resource`. Tokens cannot be reused for another endpoint;
-  requests without a resource indicator still default to legacy `/mcp`.
-  Metadata advertises `people:read`
-  and `people:write`. The default and minimum required scope is `people:read`.
-  Read-only accounts should request only that scope. Writes require an
-  approved account and a grant including both scopes.
-  For a write-capable Codex connection, request
+- **ChatGPT and Codex:** Select OAuth for the exact MCP URL and sign in through
+  GitHub. The Worker issues and verifies its own resource-bound tokens using
+  Workers OAuth Provider and `OAUTH_KV`. It supports authorization code with
+  S256 PKCE, Client ID Metadata Documents (CIMD), and Dynamic Client
+  Registration (DCR). The issuer is shared at
+  `/.well-known/oauth-authorization-server`. Each endpoint has its own
+  protected-resource metadata, for example
+  `/.well-known/oauth-protected-resource/wondergate/people`; legacy endpoints
+  expose metadata under `/mcp/...` during migration. Pass the exact MCP URL as
+  the OAuth `resource`. Authorization requests without a configured resource
+  are rejected, and tokens and refresh grants are bound to the exact endpoint
+  with no implicit default or legacy-grant fallback. Tokens cannot be reused
+  for another endpoint.
+  Wondergate endpoints use the dedicated Wondergate GitHub OAuth application;
+  if its credentials are missing, sign-in fails closed without falling back to
+  Connect credentials. Legacy endpoints use the legacy Connect application
+  only during migration. Metadata advertises `people:read` and `people:write`.
+  The default and minimum required scope is `people:read`. Read-only accounts
+  should request only that scope. Writes require an approved account and a
+  grant including both scopes. For a write-capable Codex connection, request
   `codex mcp login <name> --scopes people:read,people:write`; the GitHub account
   must also have write permission in the allowlist.
-- **GetDot:** In the MCP Context Connector, set the same URL and configure
-  `X-API-Key` using a dedicated secret provisioned as `MCP_DOT_READ_TOKEN`.
-  Only read tools are advertised or callable with this credential.
-  The REST `API_TOKEN` is separate and cannot authenticate to MCP.
-- **Local use:** Set `MCP_RESOURCE_URL=http://127.0.0.1:8787/mcp` in the
-  ignored `.dev.vars`. For local browser-based clients, add the exact trusted
-  origin to `MCP_ALLOWED_ORIGINS` (a comma-separated list) if it sends an
-  `Origin` header. Use development credentials in Inspector and only test
-  mutations against isolated local D1. Use a separate GitHub OAuth App with the
-  exact callback `http://127.0.0.1:8787/oauth/github/callback` and put its
-  credentials and the test allowlist in `.dev.vars` for real local sign-in.
-  Automated tests simulate GitHub. Production API keys belong in Worker
-  Secrets and in the connector's private configuration, never in prompts or
-  tool arguments.
+- **GetDot:** In the MCP Context Connector, set the exact endpoint URL and
+  configure `X-API-Key` using a dedicated secret provisioned as
+  `MCP_DOT_READ_TOKEN`. Only read tools are advertised or callable with this
+  credential. The REST `API_TOKEN` is separate and cannot authenticate to MCP.
+- **Local use:** Set `MCP_PUBLIC_ORIGIN=http://127.0.0.1:8787` in the ignored
+  `.dev.vars` (the production origin is the default). Set `MCP_DIAGNOSTICS=off`
+  to silence local structured logs. For local browser-based clients, add the
+  exact trusted origin to `MCP_ALLOWED_ORIGINS` (a comma-separated list) if it
+  sends an `Origin` header. Use development credentials in Inspector and only
+  test mutations against isolated local D1. For real local sign-in use separate
+  GitHub OAuth Apps: legacy Connect with callback
+  `http://127.0.0.1:8787/oauth/github/callback` (`GITHUB_CLIENT_ID` and
+  `GITHUB_CLIENT_SECRET`), and Wondergate with callback
+  `http://127.0.0.1:8787/wondergate/oauth/github/callback`
+  (`WONDERGATE_GITHUB_CLIENT_ID` and `WONDERGATE_GITHUB_CLIENT_SECRET`). Put
+  their credentials and the test allowlist in `.dev.vars`. Automated tests
+  simulate GitHub. Production API keys belong in Worker Secrets and in the
+  connector's private configuration, never in prompts or tool arguments.
 
 #### Production OAuth setup
 
-1. Register `Chorn Planet Connect` in GitHub with homepage
-   `https://connect.chornplanet.com` and exact callback
-   `https://connect.chornplanet.com/oauth/github/callback`. Leave wildcard matching
-   and Device Flow off. Expiring GitHub access tokens are supported; the Worker
-   uses the token only to look up the GitHub account ID.
+1. Register the dedicated `Chorn Planet Wondergate` GitHub OAuth App with
+   homepage `https://www.chornplanet.com/` and exact callback
+   `https://connect.chornplanet.com/wondergate/oauth/github/callback`. Keep
+   `Chorn Planet Connect` registered with exact callback
+   `https://connect.chornplanet.com/oauth/github/callback` only while legacy
+   endpoints remain. Leave wildcard matching and Device Flow off and enable
+   expiring user tokens. The Worker uses the GitHub token only to look up the
+   GitHub account ID.
 2. After deployment approval, create a dedicated Workers KV namespace for
    `OAUTH_KV` and put its ID in `wrangler.jsonc`. Attach `connect.chornplanet.com`
    to `d1-sqlite`. Keep the previous domain until clients are verified on the
    new hostname and its removal is approved.
-3. Set Workers Secrets `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and
-   `MCP_GITHUB_ADMINS`. The allowlist is a JSON object keyed by numeric GitHub
-   user IDs, with `"read"` or `"write"` as the value. For the approved production
-   account use `{"177541703":"write"}`. Preserve `MCP_DOT_READ_TOKEN` and
-   existing REST secrets. Stage secrets with the deployment version from a
-   protected file or secure input.
-4. Verify OAuth sign-in and read-only calls in ChatGPT and Codex, update GetDot
-   to the new MCP URL, and check REST health and authenticated reads. Exercise
-   successful writes only in local D1. The OAuth rollout needs no D1 migration.
+3. Set Workers Secrets `WONDERGATE_GITHUB_CLIENT_ID`,
+   `WONDERGATE_GITHUB_CLIENT_SECRET`, `GITHUB_CLIENT_ID`,
+   `GITHUB_CLIENT_SECRET`, and `MCP_GITHUB_ADMINS`. The legacy pairs are
+   required only while legacy `/mcp` endpoints remain; remove them at the
+   approved cutover. The allowlist is a JSON object keyed by numeric GitHub
+   user IDs, with `"read"` or `"write"` as the value. For the approved
+   production account use `{"177541703":"write"}`. Preserve
+   `MCP_DOT_READ_TOKEN` and existing REST secrets. Stage secrets with the
+   deployment version from a protected file or secure input.
+4. Verify OAuth sign-in and direct MCP reads first, then verify actual ChatGPT
+   discovery and callability for the active phase. Update GetDot to the new MCP
+   URL when its catalog is approved, and check REST health and authenticated
+   reads. Exercise successful writes only in local D1. The Wondergate rollout
+   needs no D1 migration; remove legacy endpoints, callback configuration, and
+   secrets only in the approved cutover phase.
 
 ### Required AI integration rules
 
@@ -644,8 +704,10 @@ contains aggregate counts.
 ### REST and MCP
 
 REST paths below are relative to `/v1/drama/trailers`; `/v1/drama_trailers`
-and `/api/drama/trailers` serve the same contract. MCP uses `/mcp` and the existing
-`people:read` / `people:write` scopes.
+and `/api/drama/trailers` serve the same contract. MCP exposes the trailer
+tools through the active Drama catalog (`/mcp/drama` during migration) using
+the existing `people:read` / `people:write` scopes; Wondergate Drama Trailers
+are added in a later approved phase.
 
 | REST | MCP | Behavior |
 | --- | --- | --- |
@@ -861,11 +923,13 @@ order and duplicates. Tags are never appended to the narrative.
 
 REST requires `Authorization: Bearer <API_TOKEN>` and uses the paths below
 relative to `/v1/drama/contents`. MCP discovery is available under
-`get_connect_capabilities` with `{"domain":"drama"}`. MCP uses `people:read`
-for reads, plus `people:write` for writes. The read-only key can call read
-tools. The existing People, Songs, and Trailer tools retain their contracts.
-REST/OpenAPI, the MCP server, and the capability schema are `2.5.0`.
-Creation clients must now supply `title` and `music_template`.
+`get_connect_capabilities` with `{"domain":"drama"}` on the active Drama catalog
+(legacy `/mcp/drama` during migration; Wondergate Drama Contents are added in a
+later approved phase). MCP uses `people:read` for reads, plus `people:write`
+for writes. The read-only key can call read tools. The existing People, Songs,
+and Trailer tools retain their contracts. REST/OpenAPI, the MCP server, and the
+capability schema are `3.0.0`; REST contract behavior is unchanged from
+`2.5.0`. Creation clients must supply `title` and `music_template`.
 
 | REST | MCP |
 | --- | --- |

@@ -3,6 +3,8 @@ import { createExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { authorizationServer } from "../src/mcp/auth";
+import { mcpEndpoints, type McpEndpoint } from "../src/mcp/domains";
+import { canonicalTools, selectEndpointTools } from "../src/mcp/tools";
 import peopleSeed from "./fixtures/people.seed.json";
 import { api, personPayload } from "./helpers";
 import { songPayload } from "./song-helpers";
@@ -14,10 +16,13 @@ const resource = `${origin}/mcp`;
 const dotKey = "test-dot-read-token";
 const bindings = {
   ...env,
-  MCP_RESOURCE_URL: resource,
+  MCP_PUBLIC_ORIGIN: origin,
+  MCP_DIAGNOSTICS: "off",
   MCP_DOT_READ_TOKEN: dotKey,
   GITHUB_CLIENT_ID: "test-github-client",
   GITHUB_CLIENT_SECRET: "test-github-secret",
+  WONDERGATE_GITHUB_CLIENT_ID: "test-wondergate-client",
+  WONDERGATE_GITHUB_CLIENT_SECRET: "test-wondergate-secret",
   MCP_GITHUB_ADMINS: '{"177541703":"write","1001":"read"}',
 };
 const dot = { "X-API-Key": dotKey };
@@ -57,14 +62,14 @@ function exchange(clientId: string, code: string, codeVerifier = verifier, targe
 }
 
 async function issueToken(scopes: string[], userId: string, target = resource) {
-  const oauth = authorizationServer(new URL(resource)).getOAuthApi(bindings);
+  const oauth = authorizationServer(new URL(origin)).getOAuthApi(bindings);
   const { clientId } = await oauth.createClient({ redirectUris: [redirectUri], tokenEndpointAuthMethod: "none" });
   const request = await oauth.parseAuthRequest(new Request(origin + await authorizeUrl(clientId, scopes.join(" "), redirectUri, target)));
   const { redirectTo } = await oauth.completeAuthorization({ request, userId, scope: scopes, metadata: {}, props: {} });
   const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!, verifier, target);
   expect(response.status).toBe(200);
   const { access_token, refresh_token } = await response.json<{ access_token: string; refresh_token: string }>();
-  return { headers: { Authorization: `Bearer ${access_token}` }, refresh_token, clientId };
+  return { headers: { Authorization: `Bearer ${access_token}` }, refresh_token, clientId, accessToken: access_token };
 }
 
 beforeAll(async () => {
@@ -172,11 +177,15 @@ describe("People MCP", () => {
     const outbound = await approval({ Cookie: cookie });
     const github = new URL(outbound.headers.get("Location")!);
     expect(github.origin + github.pathname).toBe("https://github.com/login/oauth/authorize");
+    expect(github.searchParams.get("client_id")).toBe("test-github-client");
+    expect(github.searchParams.get("redirect_uri")).toBe(`${origin}/oauth/github/callback`);
     expect(github.searchParams.get("code_challenge_method")).toBe("S256");
     const upstreamCookie = outbound.headers.getSetCookie().find((value) => value.startsWith("__Host-oauth-upstream-"))!;
     vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit) => {
       if (input === "https://github.com/login/oauth/access_token") {
         const form = new URLSearchParams(String(init.body));
+        expect(form.get("client_id")).toBe("test-github-client");
+        expect(form.get("client_secret")).toBe("test-github-secret");
         expect(await challenge(form.get("code_verifier")!)).toBe(github.searchParams.get("code_challenge"));
         expect(form.get("redirect_uri")).toBe(`${origin}/oauth/github/callback`);
         return Response.json({ access_token: "github-fixture" });
@@ -347,16 +356,15 @@ describe("People MCP", () => {
     const browserOrigin = "https://chatgpt.com";
     const headers = { Origin: browserOrigin };
     const overrides = { MCP_ALLOWED_ORIGINS: browserOrigin };
-    for (const [canonical, fallback] of [
-      ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"],
-      ["/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp"],
-    ]) {
-      const expected = await route(canonical, { headers });
-      const alias = await route(fallback, { headers });
-      expect(expected.status).toBe(200);
-      expect(alias.status).toBe(200);
-      expect(await alias.json()).toEqual(await expected.json());
-    }
+    const protectedResource = await route("/.well-known/oauth-protected-resource/mcp", { headers });
+    const noDefaultProtectedResource = await route("/.well-known/oauth-protected-resource", { headers });
+    expect(protectedResource.status).toBe(200);
+    expect(noDefaultProtectedResource.status).toBe(404);
+    const authorizationServerMetadata = await route("/.well-known/oauth-authorization-server", { headers });
+    const resourceProbe = await route("/.well-known/oauth-authorization-server/mcp", { headers });
+    expect(authorizationServerMetadata.status).toBe(200);
+    expect(resourceProbe.status).toBe(200);
+    expect(await resourceProbe.json()).toEqual(await authorizationServerMetadata.json());
     const preflight = await route("/mcp", {
       method: "OPTIONS",
       headers: {
@@ -444,7 +452,7 @@ describe("People MCP", () => {
       const drama = await discover({ domain: "drama" }, credential);
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
-        api_version: "2.5.0", schema_version: "2.5.0",
+        api_version: "3.0.0", schema_version: "3.0.0",
         drama_content_contract: { languages: ["th", "en"], identity: ["drama_trailer_id", "language"] },
       });
       for (const tool of drama.tools) {
@@ -545,7 +553,7 @@ describe("People MCP", () => {
         const params = { name: "get_connect_capabilities", arguments: { domain: domain.group } };
         const { result: { structuredContent: catalog } } = await responseBody(await send("tools/call", params, auth, modern));
         expect(catalog).toMatchObject({
-          server: { name: `chorn-planet-${domain.name}`, version: "2.5.0" },
+          server: { name: `chorn-planet-${domain.name}`, version: "3.0.0" },
           active_domain: domain.name, max_tool_count: 28, registered_tool_count: tools.length,
         });
         expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(names);
@@ -958,5 +966,384 @@ describe("People MCP", () => {
     const idConflict = await call("create_person", { person: { ...personPayload("RaceC"), people_id: winnerId } });
     expect(idConflict.result.structuredContent.error.code).toBe("DUPLICATE_PEOPLE_ID");
     expect((await changesFor(winnerId)).results).toEqual([{ operation: "create", version: 1 }]);
+  });
+});
+
+describe("Wondergate Phase 1 People", () => {
+  const path = "/wondergate/people";
+  const target = `${origin}${path}`;
+
+  it("exposes only the Phase 1 People catalog with endpoint-aware capabilities", async () => {
+    const metadata = await route("/.well-known/oauth-protected-resource/wondergate/people");
+    expect(await metadata.json()).toMatchObject({
+      resource: target,
+      authorization_servers: [origin],
+      scopes_supported: ["people:read", "people:write"],
+    });
+    expect((await route("/.well-known/oauth-protected-resource/mcp/people")).status).toBe(200);
+
+    const readonly = await issueToken(["people:read"], "1001", target);
+    const writable = await issueToken(["people:read", "people:write"], "177541703", target);
+    const expected = ["get_person", "get_connect_capabilities"];
+    const send = (method: string, params: object, auth: HeadersInit, modern = false) =>
+      rpc(method, params, auth, modern, {}, "2025-11-25", path);
+
+    for (const auth of [readonly.headers, writable.headers, dot]) {
+      const listed = await responseBody(await send("tools/list", {}, auth));
+      expect(listed.result.nextCursor).toBeUndefined();
+      expect(listed.result.tools.map(({ name }: { name: string }) => name)).toEqual(expected);
+      const capabilities = await responseBody(await send("tools/call", {
+        name: "get_connect_capabilities", arguments: {},
+      }, auth));
+      const catalog = capabilities.result.structuredContent;
+      expect(catalog).toMatchObject({
+        product_name: "Chorn Planet Wondergate",
+        product: {
+          name: "Chorn Planet Wondergate",
+          short_name: "Wondergate",
+          tagline: "One Gate. Infinite Worlds.",
+          tagline_th: "หนึ่งประตู สู่จักรวาลไร้ขีดจำกัด",
+        },
+        server: { name: "chorn-planet-wondergate-people", version: "3.0.0" },
+        mcp_server_name: "chorn-planet-wondergate-people",
+        api_version: "3.0.0",
+        schema_version: "3.0.0",
+        active_domain: "people",
+        active_subdomain: null,
+        canonical_resource: target,
+        max_tool_count: 28,
+        registered_tool_count: 2,
+        people_contract: { storage: "Cloudflare D1", identity: "people_id", update_precondition: "meta.version" },
+        authorization: auth === dot
+          ? { status: "authorized", credential: "api_key", access: "read_only" }
+          : {
+              status: "authorized", credential: "oauth",
+              access: auth === writable.headers ? "read_write" : "read_only",
+            },
+      });
+      expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(expected);
+      expect(catalog.tools.some(({ name }: { name: string }) => name === "search_people")).toBe(false);
+      expect(catalog).not.toHaveProperty("drama_contract");
+      expect(catalog).not.toHaveProperty("drama_content_contract");
+    }
+
+    const initialized = await responseBody(await send("initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo,
+    }, writable.headers));
+    expect(initialized.result.serverInfo).toEqual({
+      name: "chorn-planet-wondergate-people", version: "3.0.0",
+    });
+
+    const peopleId = peopleSeed[0].people_id;
+    const person = await responseBody(await send("tools/call", {
+      name: "get_person", arguments: { people_id: peopleId },
+    }, readonly.headers));
+    expect(person.result.structuredContent.data.person.people_id).toBe(peopleId);
+
+    const outside = await responseBody(await send("tools/call", {
+      name: "search_people", arguments: { q: "test" },
+    }, writable.headers));
+    expect(outside.error ?? outside.result?.isError).toBeTruthy();
+    const deniedCreate = await responseBody(await send("tools/call", {
+      name: "create_person", arguments: { person: personPayload("DeniedWondergate", { people_id: "wondergate-denied" }) },
+    }, writable.headers));
+    expect(deniedCreate.error ?? deniedCreate.result?.isError).toBeTruthy();
+    const absent = await call("get_person", { people_id: "wondergate-denied" }, writer);
+    expect(absent.result.structuredContent.error.code).toBe("NOT_FOUND");
+
+    const wrongFilter = await responseBody(await send("tools/call", {
+      name: "get_connect_capabilities", arguments: { domain: "music" },
+    }, writable.headers));
+    expect(wrongFilter.result.structuredContent.error.code).toBe("MCP_DOMAIN_MISMATCH");
+    const matchingFilter = await responseBody(await send("tools/call", {
+      name: "get_connect_capabilities", arguments: { domain: "people" },
+    }, writable.headers));
+    expect(matchingFilter.result.structuredContent.tools.map(({ name }: { name: string }) => name)).toEqual(expected);
+
+    expect((await rpc("tools/list", {}, readonly.headers)).status).toBe(401);
+    expect((await rpc("tools/list", {}, writable.headers, false, {}, "2025-11-25", "/mcp/people")).status).toBe(401);
+    expect((await rpc("tools/list", {}, reader, false, {}, "2025-11-25", path)).status).toBe(401);
+    expect((await rpc("tools/list", {}, writer, false, {}, "2025-11-25", path)).status).toBe(401);
+  });
+
+  it("uses the dedicated GitHub OAuth application and binds refresh tokens to the endpoint", async () => {
+    const registration = await route("/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        client_name: "Wondergate test client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(registration.status).toBe(201);
+    const { client_id } = await registration.json<{ client_id: string }>();
+
+    const consent = await route(await authorizeUrl(client_id, "people:read", redirectUri, target));
+    expect(consent.status).toBe(200);
+    const html = await consent.text();
+    expect(html).toContain("Authorize Chorn Planet Wondergate");
+    expect(html).toContain("One Gate. Infinite Worlds.");
+    expect(html).toContain("people catalog only");
+    expect(html).not.toContain("Authorize Chorn Planet Connect");
+    const handle = html.match(/name="handle" value="([^"]+)"/)![1];
+    const cookie = consent.headers.getSetCookie()[0].split(";")[0];
+    const outbound = await route("/oauth/authorize", {
+      method: "POST",
+      body: new URLSearchParams({ handle, decision: "approve" }),
+      headers: { Cookie: cookie },
+    });
+    const github = new URL(outbound.headers.get("Location")!);
+    expect(github.searchParams.get("client_id")).toBe("test-wondergate-client");
+    expect(github.searchParams.get("redirect_uri")).toBe(`${origin}/wondergate/oauth/github/callback`);
+    const upstreamCookie = outbound.headers.getSetCookie().find((value) => value.startsWith("__Host-oauth-upstream-"))!;
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit) => {
+      if (input === "https://github.com/login/oauth/access_token") {
+        const form = new URLSearchParams(String(init.body));
+        expect(form.get("client_id")).toBe("test-wondergate-client");
+        expect(form.get("client_secret")).toBe("test-wondergate-secret");
+        expect(form.get("redirect_uri")).toBe(`${origin}/wondergate/oauth/github/callback`);
+        expect(await challenge(form.get("code_verifier")!)).toBe(github.searchParams.get("code_challenge"));
+        return Response.json({ access_token: "github-wondergate-fixture" });
+      }
+      expect(input).toBe("https://api.github.com/user");
+      expect(new Headers(init.headers).get("User-Agent")).toBe("Chorn-Planet-Wondergate");
+      return Response.json({ id: 177541703 });
+    }));
+    const callback = await route(
+      `/wondergate/oauth/github/callback?code=github-code&state=${github.searchParams.get("state")}`,
+      { headers: { Cookie: upstreamCookie.split(";")[0] } },
+    );
+    const redirect = new URL(callback.headers.get("Location")!);
+    expect(redirect.searchParams.get("state")).toBe("client-state");
+    const code = redirect.searchParams.get("code")!;
+    expect(code).toBeTruthy();
+    expect((await exchange(client_id, code, verifier, `${origin}/mcp/people`)).status).toBe(400);
+    const tokens = await exchange(client_id, code, verifier, target);
+    expect(tokens.status).toBe(200);
+    const granted = await tokens.json<{ access_token: string; refresh_token: string; scope: string }>();
+    expect(granted.scope).toBe("people:read");
+    const auth = { Authorization: `Bearer ${granted.access_token}` };
+    expect((await rpc("tools/list", {}, auth, false, {}, "2025-11-25", path)).status).toBe(200);
+    expect((await rpc("tools/list", {}, auth)).status).toBe(401);
+
+    const wrongRefresh = await route("/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token", client_id, refresh_token: granted.refresh_token, resource: `${origin}/mcp/people`,
+      }),
+    });
+    expect(wrongRefresh.status).toBe(400);
+    expect(await wrongRefresh.json()).toMatchObject({ error: "invalid_target" });
+    const refreshed = await route("/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token", client_id, refresh_token: granted.refresh_token, resource: target,
+      }),
+    });
+    expect(refreshed.status).toBe(200);
+    const next = await refreshed.json<{ access_token: string }>();
+    expect((await rpc("tools/list", {}, { Authorization: `Bearer ${next.access_token}` }, false, {}, "2025-11-25", path)).status)
+      .toBe(200);
+    expect((await rpc("tools/list", {}, { Authorization: `Bearer ${next.access_token}` })).status).toBe(401);
+  });
+
+  it("rejects missing, malformed and inconsistent OAuth resources", async () => {
+    const registration = await route("/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        client_name: "Resource test client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const { client_id } = await registration.json<{ client_id: string }>();
+    const base = {
+      client_id, redirect_uri: redirectUri, response_type: "code", scope: "people:read",
+      code_challenge: await challenge(verifier), code_challenge_method: "S256", state: "client-state",
+    };
+    for (const resourceValue of [undefined, "https://other.test/wondergate/people", `${target}/`, `${target}/../music`]) {
+      const params = new URLSearchParams(base);
+      if (resourceValue !== undefined) params.set("resource", resourceValue);
+      const response = await route(`/oauth/authorize?${params}`);
+      if (response.status === 302) {
+        const location = new URL(response.headers.get("Location")!);
+        expect(location.searchParams.get("error")).toBe("invalid_target");
+        expect(location.searchParams.has("code")).toBe(false);
+      } else {
+        expect(response.status).toBe(400);
+      }
+    }
+    expect((await route("/.well-known/oauth-protected-resource")).status).toBe(404);
+  });
+
+  it("serves no /wondergate aggregate, wildcard, or unapproved Wondergate routes", async () => {
+    for (const path of ["/wondergate", "/wondergate/", "/wondergate/music", "/wondergate/people/"]) {
+      for (const method of ["GET", "POST"]) {
+        const response = await route(path, { method });
+        expect(response.status, `${method} ${path}`).toBe(404);
+      }
+      expect((await route(`/.well-known/oauth-protected-resource${path}`)).status).toBe(404);
+    }
+    expect((await route("/wondergate/oauth/github/callback", { method: "POST" })).status).toBe(405);
+  });
+
+  it("fails closed without dedicated Wondergate GitHub credentials", async () => {
+    const registration = await route("/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        client_name: "Wondergate missing credentials client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const { client_id } = await registration.json<{ client_id: string }>();
+    const consent = await route(await authorizeUrl(client_id, "people:read", redirectUri, target));
+    const html = await consent.text();
+    const missing = await route("/oauth/authorize", {
+      method: "POST",
+      body: new URLSearchParams({
+        handle: html.match(/name="handle" value="([^"]+)"/)![1],
+        decision: "approve",
+      }),
+      headers: { Cookie: consent.headers.getSetCookie()[0].split(";")[0] },
+    }, { WONDERGATE_GITHUB_CLIENT_ID: "", WONDERGATE_GITHUB_CLIENT_SECRET: "" });
+    expect(missing.status).toBe(503);
+    expect(missing.headers.get("Location")).toBeNull();
+  });
+
+  it("rejects a Connect upstream flow at the Wondergate callback", async () => {
+    const registration = await route("/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        client_name: "Wondergate callback isolation client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const { client_id } = await registration.json<{ client_id: string }>();
+    const consent = await route(await authorizeUrl(client_id, "people:read"));
+    const html = await consent.text();
+    const outbound = await route("/oauth/authorize", {
+      method: "POST",
+      body: new URLSearchParams({
+        handle: html.match(/name="handle" value="([^"]+)"/)![1],
+        decision: "approve",
+      }),
+      headers: { Cookie: consent.headers.getSetCookie()[0].split(";")[0] },
+    });
+    const github = new URL(outbound.headers.get("Location")!);
+    expect(github.searchParams.get("client_id")).toBe("test-github-client");
+    const upstreamCookie = outbound.headers.getSetCookie().find((value) => value.startsWith("__Host-oauth-upstream-"))!;
+    const result = await route(
+      `/wondergate/oauth/github/callback?code=github-code&state=${github.searchParams.get("state")}`,
+      { headers: { Cookie: upstreamCookie.split(";")[0] } },
+    );
+    expect(result.status).toBe(302);
+    const redirect = new URL(result.headers.get("Location")!);
+    expect(redirect.origin).toBe("https://client.test");
+    expect(redirect.searchParams.get("error")).toBe("access_denied");
+    expect(redirect.searchParams.has("code")).toBe(false);
+  });
+
+  it("rejects a Wondergate upstream flow at the legacy callback", async () => {
+    const registration = await route("/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({
+        client_name: "Wondergate legacy callback isolation client",
+        redirect_uris: [redirectUri],
+        token_endpoint_auth_method: "none",
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const { client_id } = await registration.json<{ client_id: string }>();
+    const consent = await route(await authorizeUrl(client_id, "people:read", redirectUri, target));
+    const html = await consent.text();
+    const outbound = await route("/oauth/authorize", {
+      method: "POST",
+      body: new URLSearchParams({
+        handle: html.match(/name="handle" value="([^"]+)"/)![1],
+        decision: "approve",
+      }),
+      headers: { Cookie: consent.headers.getSetCookie()[0].split(";")[0] },
+    });
+    const github = new URL(outbound.headers.get("Location")!);
+    expect(github.searchParams.get("client_id")).toBe("test-wondergate-client");
+    const upstreamCookie = outbound.headers.getSetCookie().find((value) => value.startsWith("__Host-oauth-upstream-"))!;
+    const result = await route(
+      `/oauth/github/callback?code=github-code&state=${github.searchParams.get("state")}`,
+      { headers: { Cookie: upstreamCookie.split(";")[0] } },
+    );
+    expect(result.status).toBe(302);
+    const redirect = new URL(result.headers.get("Location")!);
+    expect(redirect.origin).toBe("https://client.test");
+    expect(redirect.searchParams.get("error")).toBe("access_denied");
+    expect(redirect.searchParams.has("code")).toBe(false);
+  });
+
+  it("logs safe Wondergate OAuth and MCP diagnostics without credentials", async () => {
+    const readonly = await issueToken(["people:read"], "1001", target);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const diagnosticBinding = { MCP_DIAGNOSTICS: "on" };
+      const list = await rpc("tools/list", {}, readonly.headers, false, diagnosticBinding, "2025-11-25", path);
+      await responseBody(list);
+      const callResult = await rpc("tools/call", {
+        name: "get_person", arguments: { people_id: peopleSeed[0].people_id },
+      }, readonly.headers, false, diagnosticBinding, "2025-11-25", path);
+      await responseBody(callResult);
+      const marker = "diagnostic-secret-marker-never-log";
+      const failedRefresh = await route("/oauth/token", {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "refresh_token", client_id: readonly.clientId, refresh_token: marker, resource: target,
+        }),
+      }, diagnosticBinding);
+      expect(failedRefresh.status).toBe(400);
+
+      const output = info.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+      const lines = output.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines).toContainEqual(expect.objectContaining({
+        event: "mcp.request", endpoint: path, domain: "people", server: "chorn-planet-wondergate-people",
+        mcp_method: "tools/list", registered_tool_count: 2, returned_tool_count: 2,
+        returned_tools: ["get_person", "get_connect_capabilities"],
+      }));
+      expect(lines).toContainEqual(expect.objectContaining({
+        event: "mcp.tool", endpoint: path, tool: "get_person", outcome: "success",
+      }));
+      expect(lines).toContainEqual(expect.objectContaining({
+        event: "oauth.request", path: "/oauth/token", grant_type: "refresh_token",
+        resource: target, status: 400, oauth_error: "invalid_grant",
+      }));
+      for (const secret of [
+        readonly.accessToken, readonly.refresh_token, marker, "test-wondergate-secret",
+        "test-wondergate-client", "Authorization", "Bearer",
+      ]) {
+        expect(output).not.toContain(secret);
+      }
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("keeps canonical definitions unique and enforces the 28-tool endpoint limit", () => {
+    const definitions = canonicalTools(bindings);
+    const names = definitions.map(({ name }) => name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toHaveLength(36);
+    for (const endpoint of Object.values(mcpEndpoints)) {
+      const count = selectEndpointTools(definitions, endpoint).length + 1;
+      if (endpoint.maxTools !== null) expect(count).toBeLessThanOrEqual(28);
+    }
+    const oversized: McpEndpoint = {
+      ...mcpEndpoints["/wondergate/people"],
+      path: "/wondergate/oversized",
+      selection: { groups: ["people", "songs", "drama_trailers", "drama_contents"] },
+    };
+    expect(() => selectEndpointTools(definitions, oversized)).toThrow(/exceeds the 28-tool limit/);
   });
 });

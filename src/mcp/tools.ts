@@ -48,9 +48,14 @@ import {
   checkDuplicateDramaTrailer, createDramaTrailer,
   getDramaTrailer, getDramaTrailerStatistics, listDramaTrailers,
 } from "../services/drama-trailer.service";
-import { READ_SCOPE, WRITE_SCOPE } from "./auth";
-import { capabilityGuide, capabilityInput, connectInstructions, connectServerInfo, type CapabilityDomain } from "./capabilities";
-import { MAX_DOMAIN_TOOLS, type McpEndpoint } from "./domains";
+import { READ_SCOPE, WRITE_SCOPE, publicOrigin } from "./auth";
+import {
+  capabilityGuide, capabilityInput, connectInstructions, MCP_SERVER_VERSION, productIdentity,
+} from "./capabilities";
+import { logMcpDiagnostic } from "./diagnostics";
+import {
+  endpointAllowsCapabilityDomain, type CapabilityScope, type McpEndpoint, type McpToolGroup,
+} from "./domains";
 
 const projectSchema = z.enum(Object.keys(PROJECT_FLAGS) as (keyof typeof PROJECT_FLAGS)[]);
 const version = z.number().int().min(1).describe("The record's current meta.version.");
@@ -127,105 +132,55 @@ const dramaStatisticsResult = z.strictObject({
   }),
 });
 
+type ToolDomain = "people" | "songs" | "drama";
+const GROUP_DOMAIN: Record<McpToolGroup, ToolDomain> = {
+  people: "people",
+  songs: "songs",
+  drama_trailers: "drama",
+  drama_contents: "drama",
+};
+
+type CanonicalTool = {
+  name: string;
+  description: string;
+  group: McpToolGroup;
+  domain: ToolDomain;
+  access: "read" | "write";
+  inputSchema: z.ZodType;
+  outputSchema?: z.ZodType;
+  execute: (input: any) => Promise<object>;
+};
+
 function toolResult(data: object, isError = false): CallToolResult {
   const text = JSON.stringify(data);
   return { structuredContent: { ...data }, content: [{ type: "text", text }], isError };
 }
 
-export function connectMcpServer(
-  env: AppEnv,
-  credentials: { kind: "dot" } | { kind: "oauth"; auth: AuthInfo },
-  era: "legacy" | "modern",
-  requestId: string,
-  endpoint: McpEndpoint,
-) {
+/** The single canonical definition of every MCP tool. Endpoint catalogs select from this list. */
+export function canonicalTools(env: AppEnv): CanonicalTool[] {
   const { DB: db } = env;
-  const serverInfo = { ...connectServerInfo, name: endpoint.name };
-  const server = new McpServer(serverInfo, {
-    instructions: connectInstructions,
-    capabilities: { tools: { listChanged: false } },
-  });
-  const configuredNames = new Set<string>();
-  const catalog: Array<{
-    name: string;
-    description: string;
-    domain: CapabilityDomain;
-    access: "read" | "write";
-    authorized: boolean;
-    inputSchema: z.ZodType;
-    outputSchema?: z.ZodType;
-  }> = [];
+  const tools: CanonicalTool[] = [];
 
-  function registerTool<Input>(
-    domain: CapabilityDomain,
-    name: string,
-    description: string,
-    inputSchema: z.ZodType<Input>,
-    execute: (input: Input) => Promise<object>,
-    write = false,
-    outputSchema?: z.ZodType,
-  ) {
-    if (endpoint.group && domain !== endpoint.group && domain !== "connect") return;
-    if (configuredNames.has(name)) throw new Error(`Duplicate MCP tool: ${name}`);
-    configuredNames.add(name);
-    if (endpoint.group && configuredNames.size > MAX_DOMAIN_TOOLS) {
-      throw new Error(`${endpoint.domain} exceeds the ${MAX_DOMAIN_TOOLS}-tool limit.`);
-    }
-    if (write && credentials.kind === "dot") return;
-    catalog.push({
-      name, description, domain, access: write ? "write" : "read",
-      authorized: !write || (credentials.kind === "oauth" && credentials.auth.scopes.includes(WRITE_SCOPE)),
-      inputSchema, outputSchema,
-    });
-    const scopes = write ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE];
-    const securitySchemes = credentials.kind === "oauth" ? [{ type: "oauth2", scopes }] : undefined;
-
-    server.registerTool(name, {
-      description,
-      inputSchema,
-      outputSchema,
-      annotations: { readOnlyHint: !write, openWorldHint: false },
-      _meta: securitySchemes ? { securitySchemes } : undefined,
-      scopeChallenge: write && era === "modern" ? requireScopes(READ_SCOPE, WRITE_SCOPE) : undefined,
-    }, async (input) => {
-      if (write && credentials.kind === "oauth" && !credentials.auth.scopes.includes(WRITE_SCOPE)) {
-        const result = toolResult(errorPayload("INSUFFICIENT_SCOPE", "Write access is required.", requestId), true);
-        const metadata = credentials.auth.resourceMetadataUrl;
-        return {
-          ...result,
-          _meta: {
-            "mcp/www_authenticate": [
-              `Bearer error="insufficient_scope", scope="${scopes.join(" ")}", resource_metadata="${metadata}"`,
-            ],
-          },
-        };
-      }
-
-      try {
-        const result = toolResult(await execute(input));
-        const text = result.content[0];
-        if (!write && text.type === "text" && text.text.length > MAX_BODY_BYTES / 3 &&
-          new TextEncoder().encode(text.text).byteLength > MAX_BODY_BYTES) {
-          return toolResult(errorPayload("RESULT_TOO_LARGE", "Use a smaller page limit.", requestId), true);
-        }
-        return result;
-      } catch (error) {
-        if (isApiError(error) && error.status < 500) {
-          return toolResult(errorPayload(error.code, error.message, requestId, error.details), true);
-        }
-        console.error("Connect MCP tool failed.", { tool: name, request_id: requestId });
-        return toolResult(errorPayload("INTERNAL_ERROR", "The request could not be completed.", requestId), true);
-      }
-    });
+  function defineFor(group: McpToolGroup) {
+    return function define<Input>(
+      name: string,
+      description: string,
+      inputSchema: z.ZodType<Input>,
+      execute: (input: Input) => Promise<object>,
+      write = false,
+      outputSchema?: z.ZodType,
+    ) {
+      tools.push({
+        name, description, group, domain: GROUP_DOMAIN[group], access: write ? "write" : "read",
+        inputSchema, outputSchema, execute,
+      });
+    };
   }
 
-  const forDomain = (domain: CapabilityDomain) => <Input>(
-    name: string, description: string, input: z.ZodType<Input>, execute: (input: Input) => Promise<object>,
-    write = false, output?: z.ZodType,
-  ) => registerTool(domain, name, description, input, execute, write, output);
-  const register = forDomain("people");
-  const song = forDomain("songs");
-  const drama = forDomain("drama");
+  const register = defineFor("people");
+  const song = defineFor("songs");
+  const dramaTrailer = defineFor("drama_trailers");
+  const dramaContent = defineFor("drama_contents");
 
   register("search_people", "Search Thai or English names. Results are paginated.", searchInput, async (query) => ({
     ...await searchPeople(db, query),
@@ -289,96 +244,271 @@ export function connectMcpServer(
   song("restore_song", "Restore a deleted song using its current version.", songVersion,
     async ({ song_id, version }) => ({ data: await changeSong(db, song_id, version, { operation: "restore" }) }), true);
 
-  drama("get_drama_trailer", "Get a Drama Trailer, its ordered cast, and the version needed for changes.",
+  dramaTrailer("get_drama_trailer", "Get a Drama Trailer, its ordered cast, and the version needed for changes.",
     dramaTrailerIdInput.extend({ include_deleted: optionalFlag }),
     async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }),
     false, dramaResult);
-  drama("list_drama_trailers", "List Drama Trailers by period, category, cast, status, or publication channels.",
+  dramaTrailer("list_drama_trailers", "List Drama Trailers by period, category, cast, status, or publication channels.",
     dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query), false, dramaPage);
-  drama("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, cast, or publication.",
+  dramaTrailer("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, cast, or publication.",
     dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query),
     false, dramaPage.extend({ query: z.strictObject({ q: z.string() }) }));
-  drama("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
+  dramaTrailer("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
     dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }),
     false, dramaDuplicateResult);
-  drama("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
+  dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
     z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
-  drama("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast and an optional catalog song.",
+  dramaTrailer("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast and an optional catalog song.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),
     async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
-  drama("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
+  dramaTrailer("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch })),
     }), true, dramaResult);
-  drama("delete_drama_trailer", "Fetch the trailer first, then soft-delete using its current version. Re-read and review on conflict.",
+  dramaTrailer("delete_drama_trailer", "Fetch the trailer first, then soft-delete using its current version. Re-read and review on conflict.",
     dramaVersion, async ({ drama_trailer_id, version }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "delete" })),
     }), true, dramaResult);
-  drama("restore_drama_trailer", "Fetch the deleted trailer with include_deleted=true before restoring. Re-read and review on conflict.",
+  dramaTrailer("restore_drama_trailer", "Fetch the deleted trailer with include_deleted=true before restoring. Re-read and review on conflict.",
     dramaVersion, async ({ drama_trailer_id, version }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "restore" })),
     }), true, dramaResult);
 
-  drama("get_drama_content", "Read publication content and its current write ETag by trailer and exact language.",
+  dramaContent("get_drama_content", "Read publication content and its current write ETag by trailer and exact language.",
     dramaContentIdentity.extend({ include_deleted: optionalFlag }),
     async ({ include_deleted, ...identity }) => ({ data: await getDramaContent(env, identity, include_deleted) }),
     false, dramaContentResult);
-  drama("get_bilingual_drama_content", "Read both language documents and publication completeness without language fallback.",
+  dramaContent("get_bilingual_drama_content", "Read both language documents and publication completeness without language fallback.",
     dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await getBilingualDramaContent(env, drama_trailer_id) }),
     false, dramaContentBilingualResult);
-  drama("list_drama_contents", "List publication content by trailer, exact language, or deletion visibility.",
+  dramaContent("list_drama_contents", "List publication content by trailer, exact language, or deletion visibility.",
     dramaContentList.extend(dramaContentMcpFilters), (query) => listDramaContents(env, query), false, dramaContentPage);
-  drama("check_duplicate_drama_content", "Check a trailer and language identity, including soft-deleted records.",
+  dramaContent("check_duplicate_drama_content", "Check a trailer and language identity, including soft-deleted records.",
     dramaContentIdentity, async (identity) => ({ data: await checkDuplicateDramaContent(env, identity) }),
     false, duplicateDramaContentResult);
-  drama("get_drama_content_statistics", "Count records and measure active trailer coverage by language.",
+  dramaContent("get_drama_content_statistics", "Count records and measure active trailer coverage by language.",
     z.strictObject({}), async () => ({ data: await getDramaContentStatistics(env) }), false, dramaContentStatisticsResult);
-  drama("create_drama_content", "Create and verify one language document for an active trailer. Thai writes also synchronize story.txt.",
+  dramaContent("create_drama_content", "Create and verify one language document for an active trailer. Thai writes also synchronize story.txt.",
     z.strictObject({ drama_content: dramaContentInput }),
     async ({ drama_content }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_content.drama_trailer_id).createContent(drama_content)),
     }), true, dramaContentResult);
-  drama("update_drama_content", "Send meta.write_etag as etag and either a full drama_content replacement or a patch. Thai writes also synchronize story.txt.",
+  dramaContent("update_drama_content", "Send meta.write_etag as etag and either a full drama_content replacement or a patch. Thai writes also synchronize story.txt.",
     dramaContentUpdate, async (input) => ({
       data: await unwrapDramaWrite(dramaWriter(env, input.drama_trailer_id).changeContent(
         { drama_trailer_id: input.drama_trailer_id, language: input.language }, input.etag,
         contentUpdate(input),
       )),
     }), true, dramaContentResult);
-  drama("delete_drama_content", "Soft-delete publication content using meta.write_etag. Re-read and review on conflict.",
+  dramaContent("delete_drama_content", "Soft-delete publication content using meta.write_etag. Re-read and review on conflict.",
     dramaContentPrecondition, async ({ etag, ...identity }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, identity.drama_trailer_id).changeContent(identity, etag, { operation: "delete" })),
     }), true, dramaContentResult);
-  drama("restore_drama_content", "Read with include_deleted=true and use meta.write_etag. The parent trailer must be active.",
+  dramaContent("restore_drama_content", "Read with include_deleted=true and use meta.write_etag. The parent trailer must be active.",
     dramaContentPrecondition, async ({ etag, ...identity }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, identity.drama_trailer_id).changeContent(identity, etag, { operation: "restore" })),
     }), true, dramaContentResult);
 
-  registerTool("connect", "get_connect_capabilities", "Discover this endpoint's tools, contracts, and integration guidance.",
-    capabilityInput, async ({ domain }) => {
-      if (endpoint.group && domain && domain !== endpoint.group) {
+  return tools;
+}
+
+type EndpointTool = CanonicalTool & {
+  authorized: boolean;
+};
+
+export function selectEndpointTools(all: CanonicalTool[], endpoint: McpEndpoint): CanonicalTool[] {
+  const byName = new Map<string, CanonicalTool>();
+  for (const tool of all) {
+    if (byName.has(tool.name)) throw new Error(`Duplicate canonical MCP tool: ${tool.name}`);
+    byName.set(tool.name, tool);
+  }
+  const selection = endpoint.selection as { groups?: readonly McpToolGroup[]; names?: readonly string[] };
+  for (const name of selection.names ?? []) {
+    if (!byName.has(name)) throw new Error(`Unknown MCP tool selected by ${endpoint.path}: ${name}`);
+  }
+  const groups = selection.groups;
+  const names = selection.names;
+  const selected = all.filter((tool) =>
+    (groups ? groups.includes(tool.group) : false) || (names ? names.includes(tool.name) : false));
+  if (!selected.length) throw new Error(`${endpoint.path} has no MCP tools.`);
+  if (endpoint.maxTools !== null && selected.length + 1 > endpoint.maxTools) {
+    throw new Error(`${endpoint.path} exceeds the ${endpoint.maxTools}-tool limit.`);
+  }
+  return selected;
+}
+
+export function connectMcpServer(
+  env: AppEnv,
+  credentials: { kind: "dot" } | { kind: "oauth"; auth: AuthInfo },
+  era: "legacy" | "modern",
+  requestId: string,
+  endpoint: McpEndpoint,
+  onCatalog?: (count: number) => void,
+) {
+  const allTools = canonicalTools(env);
+  const endpointTools = selectEndpointTools(allTools, endpoint);
+  const visibleTools: EndpointTool[] = endpointTools
+    .filter((tool) => credentials.kind !== "dot" || tool.access !== "write")
+    .map((tool) => ({
+      ...tool,
+      authorized: tool.access === "read" ||
+        (credentials.kind === "oauth" && credentials.auth.scopes.includes(WRITE_SCOPE)),
+    }));
+
+  const serverInfo = { name: endpoint.name, version: MCP_SERVER_VERSION };
+  const server = new McpServer(serverInfo, {
+    instructions: connectInstructions,
+    capabilities: { tools: { listChanged: false } },
+  });
+
+  type CatalogEntry = {
+    name: string;
+    description: string;
+    domain: ToolDomain | "connect";
+    access: "read" | "write";
+    authorized: boolean;
+    inputSchema: z.ZodType;
+    outputSchema?: z.ZodType;
+  };
+  const catalog: CatalogEntry[] = visibleTools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    domain: tool.domain,
+    access: tool.access,
+    authorized: tool.authorized,
+    inputSchema: tool.inputSchema,
+    outputSchema: tool.outputSchema,
+  }));
+
+  const capabilityTool: CanonicalTool = {
+    name: "get_connect_capabilities",
+    description: "Discover this endpoint's tools, contracts, and integration guidance.",
+    group: "people",
+    domain: "people",
+    access: "read",
+    inputSchema: capabilityInput,
+    execute: async (input: z.infer<typeof capabilityInput>) => {
+      if (input.domain && !endpointAllowsCapabilityDomain(endpoint, input.domain)) {
         throw new ApiError(400, "MCP_DOMAIN_MISMATCH", `This endpoint serves the ${endpoint.domain} catalog. Omit domain to discover it.`);
       }
+      const legacyAggregate = endpoint.product === "connect" && endpoint.domain === "legacy";
+      const filterDomain = input.domain === "music" ? "songs" : input.domain;
+      const listedTools = legacyAggregate && filterDomain
+        ? catalog.filter((tool) => tool.domain === filterDomain)
+        : catalog;
+      const scope: CapabilityScope | undefined = endpoint.scope ?? filterDomain as CapabilityScope | undefined;
+      const origin = publicOrigin(env);
+      const product = productIdentity[endpoint.product];
       return {
-        ...capabilityGuide(endpoint.group ?? domain),
+        ...capabilityGuide(scope),
+        product,
+        product_name: product.name,
         server: serverInfo,
+        mcp_server_name: serverInfo.name,
         active_domain: endpoint.domain,
-        max_tool_count: endpoint.group ? MAX_DOMAIN_TOOLS : null,
+        active_subdomain: endpoint.subdomain,
+        canonical_resource: origin ? new URL(endpoint.path, origin).href : null,
+        max_tool_count: endpoint.maxTools,
         registered_tool_count: catalog.length,
+        authorization: {
+          status: "authorized",
+          credential: credentials.kind === "oauth" ? "oauth" : "api_key",
+          access: credentials.kind === "oauth" && credentials.auth.scopes.includes(WRITE_SCOPE)
+            ? "read_write" : "read_only",
+          ...(credentials.kind === "oauth" ? { scopes: credentials.auth.scopes } : {}),
+        },
         ...(endpoint.domain === "people" && { people_contract: {
           storage: "Cloudflare D1", identity: "people_id", update_precondition: "meta.version",
         } }),
         ...(endpoint.domain === "music" && { music_contract: {
           storage: "Cloudflare D1", identity: "song_id", update_precondition: "meta.version",
         } }),
-        tools: catalog.filter((tool) => endpoint.group || !domain || tool.domain === domain)
-          .map(({ inputSchema, outputSchema, ...tool }) => ({
-            ...tool,
-            inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
-            ...(outputSchema && { outputSchema: z.toJSONSchema(outputSchema) }),
-          })),
+        tools: listedTools.map(({ inputSchema, outputSchema, ...tool }) => ({
+          ...tool,
+          inputSchema: z.toJSONSchema(inputSchema, { io: "input" }),
+          ...(outputSchema && { outputSchema: z.toJSONSchema(outputSchema) }),
+        })),
       };
+    },
+  };
+
+  catalog.push({
+    name: capabilityTool.name,
+    description: capabilityTool.description,
+    domain: "connect",
+    access: "read",
+    authorized: true,
+    inputSchema: capabilityTool.inputSchema,
+  });
+  onCatalog?.(catalog.length);
+
+  const serverTools: EndpointTool[] = [
+    ...visibleTools,
+    { ...capabilityTool, authorized: true },
+  ];
+
+  for (const tool of serverTools) {
+    const write = tool.access === "write";
+    const scopes = write ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE];
+    const securitySchemes = credentials.kind === "oauth" ? [{ type: "oauth2", scopes }] : undefined;
+
+    const logOutcome = (outcome: "success" | "insufficient_scope" | "error", errorCode?: string) => {
+      logMcpDiagnostic(env, "mcp.tool", {
+        request_id: requestId,
+        endpoint: endpoint.path,
+        domain: endpoint.domain,
+        subdomain: endpoint.subdomain,
+        server: endpoint.name,
+        tool: tool.name,
+        access: tool.access,
+        outcome,
+        error_code: errorCode,
+      });
+    };
+
+    server.registerTool(tool.name, {
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      outputSchema: tool.outputSchema,
+      annotations: { readOnlyHint: !write, openWorldHint: false },
+      _meta: securitySchemes ? { securitySchemes } : undefined,
+      scopeChallenge: write && era === "modern" ? requireScopes(READ_SCOPE, WRITE_SCOPE) : undefined,
+    }, async (input) => {
+      if (write && credentials.kind === "oauth" && !credentials.auth.scopes.includes(WRITE_SCOPE)) {
+        const result = toolResult(errorPayload("INSUFFICIENT_SCOPE", "Write access is required.", requestId), true);
+        logOutcome("insufficient_scope", "INSUFFICIENT_SCOPE");
+        const metadata = credentials.auth.resourceMetadataUrl;
+        return {
+          ...result,
+          _meta: {
+            "mcp/www_authenticate": [
+              `Bearer error="insufficient_scope", scope="${scopes.join(" ")}", resource_metadata="${metadata}"`,
+            ],
+          },
+        };
+      }
+
+      try {
+        const result = toolResult(await tool.execute(input));
+        const text = result.content[0];
+        if (!write && text.type === "text" && text.text.length > MAX_BODY_BYTES / 3 &&
+          new TextEncoder().encode(text.text).byteLength > MAX_BODY_BYTES) {
+          logOutcome("error", "RESULT_TOO_LARGE");
+          return toolResult(errorPayload("RESULT_TOO_LARGE", "Use a smaller page limit.", requestId), true);
+        }
+        logOutcome("success");
+        return result;
+      } catch (error) {
+        if (isApiError(error) && error.status < 500) {
+          logOutcome("error", error.code);
+          return toolResult(errorPayload(error.code, error.message, requestId, error.details), true);
+        }
+        console.error("Connect MCP tool failed.", { tool: tool.name, request_id: requestId });
+        logOutcome("error", "INTERNAL_ERROR");
+        return toolResult(errorPayload("INTERNAL_ERROR", "The request could not be completed.", requestId), true);
+      }
     });
+  }
 
   return server;
 }
