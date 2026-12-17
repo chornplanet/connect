@@ -1039,6 +1039,10 @@ describe("Wondergate Drama Contents", () => {
     expect(listed.nextCursor).toBeUndefined();
     expect(listed.tools.map(({ name }: { name: string }) => name)).toEqual(names);
     const modernListed = (await responseBody(await send("tools/list", {}, grant.headers, true))).result;
+    const singleLanguageTools = new Set([
+      "get_drama_content", "create_drama_content", "update_drama_content", "delete_drama_content", "restore_drama_content",
+    ]);
+    const nullableString = { anyOf: [{ type: "string" }, { type: "null" }] };
     for (const catalog of [listed, modernListed]) {
       const create = catalog.tools.find(({ name }: { name: string }) => name === "create_drama_content");
       const bilingual = catalog.tools.find(({ name }: { name: string }) => name === "get_bilingual_drama_content");
@@ -1047,6 +1051,20 @@ describe("Wondergate Drama Contents", () => {
       expect(createTemplate).not.toHaveProperty("pattern");
       expect(JSON.stringify(bilingual.outputSchema)).toContain('"music_template"');
       expect(JSON.stringify(catalog.tools)).not.toMatch(/\(\?(?:[=!]|<[=!])/);
+      for (const tool of catalog.tools) {
+        expect(/"type":\[/.test(JSON.stringify(tool)), tool.name).toBe(false);
+        const singleLanguage = singleLanguageTools.has(tool.name);
+        if (!singleLanguage && tool.name !== "get_bilingual_drama_content") continue;
+        const data = tool.outputSchema.properties.data.properties;
+        for (const asset of ["image", "video"]) {
+          expect(data.assets.properties[asset].properties.etag).toMatchObject(nullableString);
+          expect(data.assets.properties[asset].required).toContain("etag");
+        }
+        if (singleLanguage) {
+          expect(data.story_text.properties).toMatchObject({ object_key: nullableString, etag: nullableString });
+          expect(data.story_text.required).toEqual(expect.arrayContaining(["object_key", "etag"]));
+        }
+      }
     }
     const capabilities = (await responseBody(await send("tools/call", {
       name: "get_connect_capabilities", arguments: {},
@@ -1057,6 +1075,10 @@ describe("Wondergate Drama Contents", () => {
       drama_content_contract: { language_fallback: false },
     });
     expect(capabilities).not.toHaveProperty("drama_contract");
+    for (const tool of listed.tools) {
+      const advertised = capabilities.tools.find(({ name }: { name: string }) => name === tool.name);
+      expect(advertised?.outputSchema).toEqual(tool.outputSchema);
+    }
     const readonly = (await responseBody(await send("tools/list", {}, dot))).result;
     expect(readonly.tools.map(({ name }: { name: string }) => name)).toEqual([...names.slice(0, 5), names[9]]);
     expect((await rpc("tools/list", {}, grant.headers, false, {}, "2025-11-25", "/wondergate/drama-trailers")).status).toBe(401);
