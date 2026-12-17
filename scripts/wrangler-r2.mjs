@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { parseEnv } from "node:util";
 import { resolve } from "node:path";
@@ -40,7 +40,6 @@ const bindings = `"r2_buckets": ${JSON.stringify([
 ])}`;
 const configs = [];
 let pythonStage;
-const pythonLinks = [];
 function boundConfig(directory, destination = directory) {
   const source = readFileSync(resolve(directory, "wrangler.jsonc"), "utf8");
   if (!source.includes(marker)) throw new Error(`The R2 binding placeholder is missing from ${directory}/wrangler.jsonc.`);
@@ -65,9 +64,7 @@ function pythonConfig() {
   mkdirSync(".wrangler", { recursive: true });
   pythonStage = mkdtempSync(resolve(".wrangler", "build-webp-"));
   for (const name of ["build_webp.py", "python_modules"]) {
-    const link = resolve(pythonStage, name);
-    symlinkSync(resolve(directory, name), link);
-    pythonLinks.push(link);
+    symlinkSync(resolve(directory, name), resolve(pythonStage, name));
   }
   return boundConfig(directory, pythonStage);
 }
@@ -87,6 +84,5 @@ try {
   process.exitCode = run("wrangler", [...commands[mode], ...args, ...configArgs]);
 } finally {
   for (const config of configs) unlinkSync(config);
-  for (const link of pythonLinks) unlinkSync(link);
-  if (pythonStage) rmdirSync(pythonStage);
+  if (pythonStage) rmSync(pythonStage, { recursive: true, force: true });
 }
