@@ -11,16 +11,14 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from io import BytesIO
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
-from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "image-processing"))
-from build_webp import GROUP_SIZES, MAX_MANIFEST_BYTES, MAX_SOURCE_BYTES, image_jobs
+from build_webp import GROUP_SIZES, MAX_MANIFEST_BYTES, image_jobs
 
 TRAILERS = (
     "after-the-rain", "every-step-still-matters", "for-the-one-who-waits",
@@ -41,13 +39,8 @@ class Snapshot:
     metadata: dict
 
 
-def read_object(s3, bucket, key, max_bytes, *, optional=False):
-    try:
-        obj = s3.get_object(Bucket=bucket, Key=key)
-    except ClientError as error:
-        if optional and error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
-            return None
-        raise
+def read_object(s3, bucket, key, max_bytes):
+    obj = s3.get_object(Bucket=bucket, Key=key)
     with obj["Body"] as body:
         if not 0 < obj["ContentLength"] <= max_bytes or obj.get("Metadata", {}).get("deleted_at"):
             raise ValueError(f"Empty, deleted, or oversized object: {key}")
@@ -133,18 +126,6 @@ def run(s3, data_bucket, asset_bucket, backup_dir):
         if body is not None:
             changes[f"{directory}/image.json"] = body
 
-    old_key, new_key = f"{CLASSROOM}s.square.png", f"{CLASSROOM}s.default.png"
-    old = read_object(s3, asset_bucket, old_key, MAX_SOURCE_BYTES, optional=True)
-    new = read_object(s3, asset_bucket, new_key, MAX_SOURCE_BYTES, optional=True)
-    source = old or new
-    if source is None or source.metadata.get("ContentType") != "image/png":
-        raise ValueError("The reviewed Classroom square PNG is unavailable")
-    with Image.open(BytesIO(source.body), formats=["PNG"]) as png:
-        png.verify()
-    if new and (new.body != source.body or new.metadata.get("ContentType") != "image/png"):
-        raise ValueError("The existing Classroom destination differs; refusing to overwrite it")
-    print(f"Classroom square PNG: {'copy and verify' if new is None else 'destination verified'}, "
-          f"{'remove legacy key after verification' if old else 'legacy key already absent'}")
     print(f"{len(changes)} image manifest(s) to rewrite; all six video manifests already canonical.")
     if backup_dir is None:
         return
@@ -153,30 +134,12 @@ def run(s3, data_bucket, asset_bucket, backup_dir):
     backup_dir.mkdir(mode=0o700)
     for key, snapshot in snapshots.items():
         backup(backup_dir, data_bucket, key, snapshot)
-    for key, snapshot in ((old_key, old), (new_key, new)):
-        if snapshot:
-            backup(backup_dir, asset_bucket, key, snapshot)
-
-    if new is None:
-        s3.put_object(Bucket=asset_bucket, Key=new_key, Body=source.body, IfNoneMatch="*", **source.metadata)
-    saved = read_object(s3, asset_bucket, new_key, MAX_SOURCE_BYTES)
-    if saved.body != source.body or saved.metadata.get("ContentType") != "image/png":
-        raise ValueError("Classroom PNG copy verification failed")
-
     for key, body in changes.items():
         before = snapshots[key]
         s3.put_object(Bucket=data_bucket, Key=key, Body=body, IfMatch=before.etag, **before.metadata)
         if read_object(s3, data_bucket, key, MAX_MANIFEST_BYTES).body != body:
             raise ValueError(f"Manifest read-back differs: {key}")
 
-    if old:
-        current = read_object(s3, asset_bucket, old_key, MAX_SOURCE_BYTES)
-        if current.etag != old.etag or current.body != old.body:
-            raise ValueError("The Classroom legacy PNG changed during cleanup")
-        # Keep asset uploads paused: R2's S3 DeleteObject has no documented compare-and-delete.
-        s3.delete_object(Bucket=asset_bucket, Key=old_key)
-        if read_object(s3, asset_bucket, old_key, MAX_SOURCE_BYTES, optional=True) is not None:
-            raise ValueError("The Classroom legacy key still exists")
     print("Cleanup verified.")
 
 

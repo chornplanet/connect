@@ -1,18 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { parseEnv } from "node:util";
-import { resolve } from "node:path";
 
 const [mode, ...args] = process.argv.slice(2);
 const commands = {
   dev: ["dev", "--local"],
   build: ["deploy", "--dry-run", "--outdir=dist"],
   deploy: ["deploy", "--keep-vars"],
-  "build-webp": ["deploy", "--dry-run", `--outdir=${resolve("dist/build-webp")}`],
-  "deploy-webp": ["deploy", "--keep-vars"],
 };
-if (!Object.hasOwn(commands, mode)) throw new Error("Expected dev, build, deploy, build-webp, or deploy-webp.");
+if (!Object.hasOwn(commands, mode)) throw new Error("Expected dev, build, or deploy.");
 if (args.some((arg) => /^(?:-c|--config|--remote|--env|-e)(?:=|$)/.test(arg))) {
   throw new Error("This command selects the Connect config and execution environment.");
 }
@@ -38,16 +35,10 @@ const bindings = `"r2_buckets": ${JSON.stringify([
   { binding: "DRAMA_CONTENT_BUCKET", bucket_name: dataBucket },
   { binding: "DRAMA_ASSET_BUCKET", bucket_name: assetBucket },
 ])}`;
-const configs = [];
-let pythonStage;
-function boundConfig(directory, destination = directory) {
-  const source = readFileSync(resolve(directory, "wrangler.jsonc"), "utf8");
-  if (!source.includes(marker)) throw new Error(`The R2 binding placeholder is missing from ${directory}/wrangler.jsonc.`);
-  const config = resolve(destination, `.wrangler-r2-${randomUUID()}.jsonc`);
-  writeFileSync(config, source.replace(marker, bindings), { mode: 0o600, flag: "wx" });
-  configs.push(config);
-  return config;
-}
+const source = readFileSync("wrangler.jsonc", "utf8");
+if (!source.includes(marker)) throw new Error("The R2 binding placeholder is missing from wrangler.jsonc.");
+const config = `.wrangler-r2-${randomUUID()}.jsonc`;
+writeFileSync(config, source.replace(marker, bindings), { mode: 0o600, flag: "wx" });
 
 function run(binary, args, cwd) {
   const result = spawnSync(binary, args, { cwd, stdio: "inherit" });
@@ -55,34 +46,15 @@ function run(binary, args, cwd) {
   return result.status ?? 1;
 }
 
-function pythonConfig() {
-  const directory = resolve("image-processing");
-  const synced = run("uv", ["run", "--locked", "pywrangler", "sync"], directory);
-  if (synced !== 0) throw new Error("Could not prepare Python Worker dependencies.");
-  // Wrangler recursively scans the entrypoint directory for Python files. Stage
-  // only the entrypoint and vendored dependencies, excluding native virtualenvs.
-  mkdirSync(".wrangler", { recursive: true });
-  pythonStage = mkdtempSync(resolve(".wrangler", "build-webp-"));
-  for (const name of ["build_webp.py", "python_modules"]) {
-    symlinkSync(resolve(directory, name), resolve(pythonStage, name));
-  }
-  return boundConfig(directory, pythonStage);
-}
-
 try {
-  const pythonOnly = mode.endsWith("-webp");
-  const config = pythonOnly ? pythonConfig() : boundConfig(".");
-  if (mode.startsWith("deploy")) {
+  if (mode === "deploy") {
     for (const name of [dataBucket, assetBucket]) {
       if (run("wrangler", ["r2", "bucket", "info", name, "--config", config]) !== 0) {
         throw new Error(`Could not verify existing R2 bucket ${name}.`);
       }
     }
   }
-  const configArgs = ["--config", config];
-  if (mode === "dev") configArgs.push("--config", pythonConfig());
-  process.exitCode = run("wrangler", [...commands[mode], ...args, ...configArgs]);
+  process.exitCode = run("wrangler", [...commands[mode], ...args, "--config", config]);
 } finally {
-  for (const config of configs) unlinkSync(config);
-  if (pythonStage) rmSync(pythonStage, { recursive: true, force: true });
+  unlinkSync(config);
 }

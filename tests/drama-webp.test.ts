@@ -4,7 +4,7 @@ import { dramaImageEntries, dramaImageManifest, type DramaImageManifest } from "
 import { contentPayload, createContentParent } from "./drama-content-helpers";
 import { api, jsonBody } from "./helpers";
 
-it("builds only eligible trailers, persists partial progress, and serializes a retry", async () => {
+it("verifies manually uploaded variants, persists partial progress, and serializes a retry", async () => {
   const id = "webp-retry";
   const directory = `drama/life-story-2569/${id}`;
   const imageKey = `${directory}/image.json`;
@@ -34,15 +34,12 @@ it("builds only eligible trailers, persists partial progress, and serializes a r
   expect((await registerThai()).status).toBe(201);
 
   const manifest = await read();
-  for (const { image, group } of dramaImageEntries(manifest)) {
-    if (group !== "desktop") await assets.put(image.src.slice("/assets/".length), "base PNG");
-  }
   const existing = manifest.image.square[0].mobile.src.slice("/assets/".length);
   const original = await assets.put(existing, "existing WebP", { httpMetadata: { contentType: "image/webp" } });
 
   expect(await start()).toMatchObject({
-    eligible: 1, completed: 0, failed: 1,
-    results: [{ drama_trailer_id: id, generated: 32, existing: 1, failed: 4, is_created_webp_open_graph: false }],
+    eligible: 1, completed: 0, pending_upload: 1, failed: 0,
+    results: [{ drama_trailer_id: id, status: "pending_upload", existing: 1, missing: 36, failed: 0, is_created_webp_open_graph: false }],
   });
   const partial = await read();
   expect(partial.image.square[0].mobile.is_generated).toBe(true);
@@ -53,11 +50,21 @@ it("builds only eligible trailers, persists partial progress, and serializes a r
   expect((await api("/v1/drama/contents/en", jsonBody(contentPayload(id, "en")))).status).toBe(201);
   expect(await read()).toEqual(partial);
 
-  await assets.put(manifest.image.desktop[0].src.slice("/assets/".length), "base PNG");
+  expect(await assets.head(manifest.image.desktop[0].open_graph.src.slice("/assets/".length))).toBeNull();
+  for (const { variants } of dramaImageEntries(manifest)) {
+    for (const { name, variant } of variants) {
+      const key = variant.src.slice("/assets/".length);
+      if (key !== existing) {
+        await assets.put(key, "manually uploaded variant", {
+          httpMetadata: { contentType: name === "open_graph" ? "image/png" : "image/webp" },
+        });
+      }
+    }
+  }
   const [first, second] = await Promise.all([start(), start()]);
   const results = [...first.results, ...second.results];
   expect(results.filter(({ status }) => status === "completed")).toEqual([
-    expect.objectContaining({ generated: 4, existing: 33, failed: 0, is_created_webp_open_graph: true }),
+    expect.objectContaining({ existing: 37, missing: 0, failed: 0, is_created_webp_open_graph: true }),
   ]);
   for (const { variants } of dramaImageEntries(await read())) {
     expect(variants.every(({ variant }) => variant.is_generated)).toBe(true);

@@ -1182,30 +1182,42 @@ verified site cutover.
 
 ## Drama image generation
 
-`POST /v1/build_webp/start` uses the usual Connect Bearer token, takes no
-request body, and waits for all eligible active trailers. Eligibility requires
+`pnpm build:webp` reads eligibility from Cloudflare D1 and the variant paths,
+dimensions, and quality from R2 `image.json`. Eligibility requires an active
+trailer with
 `is_base_png = true` and `is_created_webp_open_graph = false`. These fields are
 read-only in trailer responses. Migration `0016` defaults both to false and
 backfills the reviewed IDs 1–6 and 1–4, respectively. An operator marks the
-base PNGs ready after verifying their upload.
+base PNGs ready after verifying the inputs.
 
-Connect reads the trailer's R2 `image.json` and calls the private
-`connect-build-webp` Python Worker through `BUILD_WEBP`. Pillow fits the
-image inside the manifest dimensions, preserving aspect ratio, and saves
-WebP or Open Graph PNG to the exact asset keys in the manifest. Existing
-non-empty files with the expected media type are reused. An empty or
-incorrectly typed object fails verification and is left for operator review.
-Connect records `is_generated: true` on verified variants and sets the
-completion flag only after the updated manifest is verified. Keep the client
-connected for the synchronous run. Review `data.failed` and each result
-even when the request returns `200`; retrying reuses files from partial runs.
-Use the existing asset-readiness endpoint for the separate image/video
-publication checks.
+Run the command in WSL with `uv`, Wrangler authentication and the configured
+`R2_DATA_BUCKET` and `R2_ASSET_BUCKET`. The encoder reads base PNGs from
+`G:\My Drive\Chorn Planet\drama` (`/mnt/g/My Drive/Chorn Planet/drama`).
+For existing 2569 sources it also recognizes the older yearless trailer
+directories and Classroom's `square/s.square.png`. Pillow fits images inside
+the manifest dimensions and writes the WebP and Open Graph PNG under the
+same Drive root using the **full R2 key**, for example:
 
-For local development, install `uv`. `pnpm dev` prepares the Python Worker
-and starts both Workers in one Wrangler session against the same local R2
-buckets. Use `pnpm build` for the Connect and data-gateway dry runs,
-`pnpm build:webp` for the Python Worker dry run, and
+```text
+G:\My Drive\Chorn Planet\drama\life-story-2569\the-missing-sky\desktop\open_graph\d.default.png
+```
+
+The builder reads R2 manifest JSON in memory and checks existing output
+metadata. It reads no image bytes from R2 and writes only generated images
+to Drive. It preserves existing local output files and does not upload to R2.
+Manually upload the generated files beneath `drama/` using the same R2 keys
+and `image/webp` or `image/png` content types. For Classroom, the manifest
+expects the base PNG at `square/s.default.png`; upload the existing local
+square PNG at that key when preparing its complete asset set.
+
+After uploading, call `POST /v1/build_webp/start` with the Connect Bearer token
+and no request body. Connect checks the uploaded objects, records
+`is_generated: true` in R2 `image.json`, and sets the D1 completion flag once
+every variant is verified. Review `pending_upload` and `failed` in the `200`
+response. Use the existing asset-readiness endpoint for the separate
+image/video publication checks.
+
+Use `pnpm build` for the Connect and data-gateway dry runs and
 `uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py`
 for the encoder tests.
 
@@ -1213,24 +1225,21 @@ for the encoder tests.
 
 1. After explicit approval, verify the six IDs and slugs in `0016`, confirm
    the pending D1 migration, and take a private D1 snapshot and recovery
-   bookmark. Pause Drama content writes and uploads to the affected asset
-   keys during the cutover.
-2. Set `CLOUDFLARE_ACCOUNT_ID`, `R2_DATA_BUCKET`, and `R2_ASSET_BUCKET` for
+   bookmark. Apply `pnpm db:migrate:remote`, verify the new flags, and deploy
+   `pnpm deploy` from verified `main`. Verify health and authenticated reads.
+2. To normalize the existing manifests, set `CLOUDFLARE_ACCOUNT_ID`,
+   `R2_DATA_BUCKET`, and `R2_ASSET_BUCKET` for
    the verified target. Use R2 S3 credentials scoped to those buckets through
    the standard AWS credential chain. Run
    `uv run scripts/normalize-drama-media.py --dry-run`, then, in the
    approved window, `uv run scripts/normalize-drama-media.py --apply --backup-dir <new-private-directory>`.
    Choose a backup directory outside any Git checkout. The script backs up
-   the six image and six video manifests and the Classroom square PNG,
-   verifies existing output objects, conditionally
+   the six image and six video manifests, checks existing output metadata, and conditionally
    removes `regenerate` from the image manifests, and sets `is_generated`
    for verified targets. It confirms the video manifests have no
-   `regenerate` and leaves them untouched. It creates and verifies Classroom's
-   `square/s.default.png` before deleting `square/s.square.png`.
-3. Apply `pnpm db:migrate:remote` and check the resulting flags. From
-   verified `main`, deploy `pnpm deploy:webp` first and `pnpm deploy` second.
-   Verify health and authenticated reads before resuming content writes.
-4. Call `POST /v1/build_webp/start` and verify trailers 5 and 6 each have
+   `regenerate` and leaves them untouched.
+3. Run `pnpm build:webp` and manually upload the outputs. Call
+   `POST /v1/build_webp/start` and verify trailers 5 and 6 each have
    37 marked and decodable variants, with the expected format, fitted
    dimensions and content types. Verify their D1 completion flags, a repeat
    call with no eligible trailers, sample public asset responses, and
@@ -1392,3 +1401,11 @@ metadata. The Worker does not read it.
 Wrangler uses `tsconfig.bundle.json` to resolve runtime dependencies from this
 project's pnpm installation, even when a parent directory contains a Yarn
 Plug'n'Play manifest.
+
+# MCP Inspector
+
+Launch MCP Inspector directly, targeting your Wondergate endpoint:
+
+```sh
+npx -y @modelcontextprotocol/inspector@latest --server-url "https://connect.chornplanet.com/wondergate/drama-contents" --transport http
+```

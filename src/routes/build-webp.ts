@@ -8,7 +8,7 @@ export const buildWebpRoutes = new Hono<AppContext>();
 
 buildWebpRoutes.post("/start", async (c) => {
   const env = c.env;
-  if (!env.DRAMA_CONTENT_BUCKET || !env.DRAMA_ASSET_BUCKET || !env.BUILD_WEBP || !env.DRAMA_WRITES) {
+  if (!env.DRAMA_CONTENT_BUCKET || !env.DRAMA_ASSET_BUCKET || !env.DRAMA_WRITES) {
     throw webpUnavailable();
   }
   const eligible = await eligibleWebpTrailers(env.DB);
@@ -16,17 +16,17 @@ buildWebpRoutes.post("/start", async (c) => {
   for (const { drama_trailer_id: id } of eligible) {
     let result: WebpResult;
     try {
-      result = await unwrapDramaWrite(dramaWriter(env, id).buildWebp(id));
+      result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id));
     } catch {
       result = {
         ...webpResult(id), status: "failed",
-        error: { code: "BUILD_WEBP_FAILED", message: "Image generation could not be completed. Retry to resume." },
+        error: { code: "BUILD_WEBP_FAILED", message: "Uploaded images could not be verified. Retry to resume." },
       };
     }
     if (result.error) {
-      console.warn("Drama image generation incomplete", {
+      console.warn("Drama image verification failed", {
         request_id: requestId(c), drama_trailer_id: id, code: result.error.code,
-        generated: result.generated, existing: result.existing, failed: result.failed,
+        existing: result.existing, missing: result.missing, failed: result.failed,
       });
     }
     results.push(result);
@@ -35,6 +35,7 @@ buildWebpRoutes.post("/start", async (c) => {
     data: {
       eligible: eligible.length,
       completed: results.filter(({ status }) => status === "completed").length,
+      pending_upload: results.filter(({ status }) => status === "pending_upload").length,
       failed: results.filter(({ status }) => status === "failed").length,
       results,
     },

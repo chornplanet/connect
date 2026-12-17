@@ -1867,10 +1867,10 @@ paths:
   /v1/build_webp/start:
     post:
       tags: [Drama Trailers]
-      summary: Build missing Drama WebP and Open Graph variants
+      summary: Verify manually uploaded Drama WebP and Open Graph variants
       description: >
-        Synchronously processes all active trailers with base PNGs marked ready and generation incomplete.
-        Successfully verified variants are marked in image.json. Retry to resume partial runs.
+        Synchronously checks R2 for uploaded variants for active trailers with base PNGs ready and generation incomplete.
+        Verified variants are marked in image.json. Run again after uploading any missing variants.
       responses:
         "200":
           description: Batch summary, including individual trailer failures. A concurrent batch can finish a trailer first, reported as skipped.
@@ -1884,22 +1884,23 @@ paths:
                   data:
                     type: object
                     additionalProperties: false
-                    required: [eligible, completed, failed, results]
+                    required: [eligible, completed, pending_upload, failed, results]
                     properties:
                       eligible: { type: integer, minimum: 0 }
                       completed: { type: integer, minimum: 0 }
+                      pending_upload: { type: integer, minimum: 0 }
                       failed: { type: integer, minimum: 0 }
                       results:
                         type: array
                         items:
                           type: object
                           additionalProperties: false
-                          required: [drama_trailer_id, status, generated, existing, failed, is_created_webp_open_graph]
+                          required: [drama_trailer_id, status, existing, missing, failed, is_created_webp_open_graph]
                           properties:
                             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
-                            status: { type: string, enum: [completed, failed, skipped] }
-                            generated: { type: integer, minimum: 0 }
+                            status: { type: string, enum: [completed, pending_upload, failed, skipped] }
                             existing: { type: integer, minimum: 0 }
+                            missing: { type: integer, minimum: 0 }
                             failed: { type: integer, minimum: 0 }
                             is_created_webp_open_graph: { type: boolean }
                             error:

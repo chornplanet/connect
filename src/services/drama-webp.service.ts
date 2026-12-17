@@ -1,24 +1,16 @@
-import { z } from "zod";
-import { dramaAssetKey, dramaImageEntries, imageVariantNames, readDramaImageManifest } from "../lib/drama-media";
+import { dramaAssetKey, dramaImageEntries, readDramaImageManifest } from "../lib/drama-media";
 import { ApiError } from "../lib/errors";
 import type { AppEnv } from "../types/env";
 
-const workerResult = z.strictObject({
-  results: z.array(z.strictObject({
-    name: z.enum(imageVariantNames),
-    status: z.enum(["generated", "existing", "failed"]),
-  })).max(4),
-});
-
 export function webpUnavailable() {
-  return new ApiError(503, "BUILD_WEBP_UNAVAILABLE", "Image generation storage or coordination is not configured.");
+  return new ApiError(503, "BUILD_WEBP_UNAVAILABLE", "Image verification storage or coordination is not configured.");
 }
 
 export type WebpResult = {
   drama_trailer_id: string;
-  status: "completed" | "failed" | "skipped";
-  generated: number;
+  status: "completed" | "pending_upload" | "failed" | "skipped";
   existing: number;
+  missing: number;
   failed: number;
   is_created_webp_open_graph: boolean;
   error?: { code: string; message: string };
@@ -26,7 +18,7 @@ export type WebpResult = {
 
 export function webpResult(id: string): WebpResult {
   return {
-    drama_trailer_id: id, status: "skipped", generated: 0, existing: 0, failed: 0,
+    drama_trailer_id: id, status: "skipped", existing: 0, missing: 0, failed: 0,
     is_created_webp_open_graph: false,
   };
 }
@@ -39,9 +31,9 @@ export async function eligibleWebpTrailers(db: D1Database) {
 }
 
 // Runs inside the same per-trailer coordinator as content writes and readiness checks.
-export async function buildDramaWebp(env: AppEnv, id: string): Promise<WebpResult> {
-  const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets, BUILD_WEBP: builder } = env;
-  if (!data || !assets || !builder) throw webpUnavailable();
+export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResult> {
+  const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets } = env;
+  if (!data || !assets) throw webpUnavailable();
   const result = webpResult(id);
   function fail(code: string, message: string) {
     return { ...result, status: "failed" as const, error: { code, message } };
@@ -79,42 +71,19 @@ export async function buildDramaWebp(env: AppEnv, id: string): Promise<WebpResul
     }
   }
 
-  for (const { group, index, variants } of images) {
-    // One source per request bounds Pillow memory and CPU usage.
-    let statuses: Map<string, "generated" | "existing" | "failed"> | undefined;
-    try {
-      const response = await builder.fetch("https://build-webp.internal/build", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ drama_trailer_id: id, manifest_key: manifestKey, etag: object.etag, group, index }),
-      });
-      if (response.ok) {
-        const parsed = workerResult.safeParse(await response.json());
-        if (parsed.success) {
-          const mapped = new Map(parsed.data.results.map(({ name, status }) => [name, status]));
-          if (mapped.size === variants.length && parsed.data.results.length === variants.length) statuses = mapped;
-        }
+  for (const { variants } of images) {
+    await Promise.all(variants.map(async ({ name, variant }) => {
+      const asset = await assets.head(variant.src.slice("/assets/".length));
+      const type = name === "open_graph" ? "image/png" : "image/webp";
+      if (asset && asset.size > 0 && !asset.customMetadata?.deleted_at && asset.httpMetadata?.contentType === type) {
+        variant.is_generated = true;
+        result.existing++;
       } else {
-        await response.body?.cancel();
+        delete variant.is_generated;
+        if (asset) result.failed++;
+        else result.missing++;
       }
-    } catch {
-      // An interrupted encode can be retried; successful writes remain in R2.
-    }
-
-    for (const { name, variant } of variants) {
-      const status = statuses?.get(name);
-      if (status === "generated" || status === "existing") {
-        const asset = await assets.head(variant.src.slice("/assets/".length));
-        const type = name === "open_graph" ? "image/png" : "image/webp";
-        if (asset && asset.size > 0 && !asset.customMetadata?.deleted_at && asset.httpMetadata?.contentType === type) {
-          variant.is_generated = true;
-          result[status]++;
-          continue;
-        }
-      }
-      delete variant.is_generated;
-      result.failed++;
-    }
+    }));
   }
 
   const text = `${JSON.stringify(stored.manifest, null, 2)}\n`;
@@ -127,17 +96,18 @@ export async function buildDramaWebp(env: AppEnv, id: string): Promise<WebpResul
   const verified = saved && await data.get(manifestKey);
   if (!saved || !verified || verified.version !== saved.version) {
     await verified?.body.cancel();
-    return fail("IMAGE_MANIFEST_CONFLICT", "The image manifest changed during generation. Retry after reviewing it.");
+    return fail("IMAGE_MANIFEST_CONFLICT", "The image manifest changed during verification. Retry after reviewing it.");
   }
   if (await verified.text() !== text) {
     return fail("IMAGE_MANIFEST_VERIFICATION_FAILED", "The saved manifest could not be verified.");
   }
-  if (result.failed) return fail("IMAGE_VARIANTS_INCOMPLETE", "Some image variants could not be verified. Review the source and target files before retrying.");
+  if (result.failed) return fail("IMAGE_VARIANTS_INVALID", "Some uploaded image variants are empty or have an invalid content type.");
+  if (result.missing) return { ...result, status: "pending_upload" };
 
   const update = await env.DB.prepare(`UPDATE drama_trailers SET is_created_webp_open_graph = 1
     WHERE drama_trailer_id = ? AND year = ? AND ${eligibility}`).bind(id, row.year).run();
   if (update.meta.changes !== 1) {
-    return fail("TRAILER_CHANGED", "The trailer changed during image generation. Review it before retrying.");
+    return fail("TRAILER_CHANGED", "The trailer changed during image verification. Review it before retrying.");
   }
   return { ...result, status: "completed", is_created_webp_open_graph: true };
 }
