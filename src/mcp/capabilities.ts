@@ -5,6 +5,20 @@ import type { CapabilityScope, McpProduct } from "./domains";
 
 export const MCP_SERVER_VERSION = "3.0.0";
 
+export const dramaPageContract = {
+  registry: "D1 stores landing-page and annual page records keyed by drama_id.",
+  documents: "R2 stores localized page documents keyed by drama_id and exact language (th or en).",
+  languages: dramaContentLanguage.options,
+  language_fallback: false,
+  is_cdn: "True for an active page only after Connect verifies both active language documents.",
+  access: "Read-only in MCP. Page writes and overview regeneration use REST.",
+  examples: [
+    { name: "list_drama_pages", arguments: {} },
+    { name: "get_drama_page", arguments: { drama_id: "the-world-of-drama" } },
+    { name: "get_drama_page_document", arguments: { drama_id: "the-world-of-drama", language: "th" } },
+  ],
+};
+
 export const productIdentity: Record<McpProduct, {
   name: string;
   short_name: string;

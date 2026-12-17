@@ -69,6 +69,7 @@ validation and business services.
 | Chorn Planet Wondergate — People (Phase 1) | `https://connect.chornplanet.com/wondergate/people` | 2 | 2 |
 | Chorn Planet Wondergate — Drama Trailers | `https://connect.chornplanet.com/wondergate/drama-trailers` | 10 | 6 |
 | Chorn Planet Wondergate — Drama Contents | `https://connect.chornplanet.com/wondergate/drama-contents` | 10 | 6 |
+| Chorn Planet Wondergate — Drama | `https://connect.chornplanet.com/wondergate/drama` | 24 | 16 |
 | Chorn Planet Wondergate — Music | `https://connect.chornplanet.com/wondergate/music` | 11 | 7 |
 | Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
 | Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
@@ -94,8 +95,10 @@ catalog](#songs), and Drama manages present-world [Drama Trailers](#drama-traile
 and [Drama Contents](#drama-contents). Every catalog includes
 `get_connect_capabilities`. Future Story is a separate domain. Drama validates
 cast and soundtrack references in D1 through shared services; publication
-documents stay in R2. Wondergate Music includes the read-only `get_person`
-tool to verify a song's artist.
+documents stay in R2. Integrated Drama combines both Drama tool sets with
+three read-only [Drama Page tools](#drama-pages), `get_person`, and `get_song`.
+The People and Songs lookups let callers verify cast and soundtrack references
+on the same connection. Wondergate Music includes `get_person` to verify a song's artist.
 
 Dedicated endpoints have a permanent 28-tool limit, including discovery, to
 reduce tool context overhead and keep unrelated operations out of integrations.
@@ -157,13 +160,14 @@ endpoints continue to use the legacy Connect application during migration. In
 a new conversation, select the connector and try `get_connect_capabilities`
 with `{}` and a read operation. For Wondergate People Phase 1, use `get_person`
 with a verified `people_id`; for Wondergate Drama Trailers, use
-`get_drama_trailer` with `{"drama_trailer_id":"after-the-rain"}`; for legacy Drama, use
+`get_drama_trailer` with `{"drama_trailer_id":"after-the-rain"}`; for integrated
+Drama, try `get_drama_page` with `{"drama_id":"the-world-of-drama"}` and
 `get_bilingual_drama_content` with
 `{"drama_trailer_id":"the-day-no-one-sees-us"}`. Direct MCP checks and actual
 ChatGPT discovery/callability verification are separate rollout gates; do not
 treat one as proof of the other.
 
-#### Troubleshoot a stale ChatGPT catalog
+#### Troubleshoot missing ChatGPT tools
 
 1. Connect an independent Streamable HTTP client, such as
    [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector), to
@@ -172,8 +176,9 @@ treat one as proof of the other.
    Compare the listed tools and schemas with `get_connect_capabilities` using
    `{}` on the same connection. Wondergate People Phase 1 must list exactly
    `get_person` and `get_connect_capabilities` with server
-   `chorn-planet-wondergate-people` version `3.0.0`. Legacy Drama must list 19
-   tools and can read `the-day-no-one-sees-us`.
+   `chorn-planet-wondergate-people` version `3.0.0`. Integrated Drama must list
+   24 OAuth tools with server `chorn-planet-wondergate-drama`; check a page
+   document and a bilingual content read. Legacy Drama must list 19 tools.
 2. A 28-tool legacy catalog matches the release before Drama Contents. If the
    direct authenticated response has the expected count but ChatGPT differs,
    check the installed connector instance, workspace approval and tool
@@ -181,15 +186,18 @@ treat one as proof of the other.
    [dynamic discovery or a shared tool list](https://learn.chatgpt.com/docs/enterprise/apps-and-connectors#manage-dynamic-tools).
    `get_connect_capabilities` can reflect a live server even when a connector's
    callable catalog is older.
-3. Refresh the specific connector's metadata through its plugin settings (or
-   the workspace admin settings for a shared list). Confirm the expected tools
-   in the UI, then start a new conversation and invoke a read tool. If a
-   refresh has already failed and the direct catalog is correct, record both
-   tool counts and the negotiated protocol for connector support.
+3. In a managed workspace, use its connector or admin settings to check tool
+   visibility. OpenAI Support (Case #22946923) confirmed those admin steps do
+   not establish a tool-list reset for personal Plus. If direct MCP works but
+   a tool is unavailable in ChatGPT, record the separate results and use the
+   authenticated MCP client to retrieve the data. Avoid repeating refresh,
+   reinstall, or reauthorization for the same check.
 4. With `MCP_DIAGNOSTICS=on`, inspect Worker logs for the request ID from
    `mcp.request` and `oauth.request` records. Logs contain safe metadata only;
    never add tokens, codes, cookies, headers, or payloads to diagnostic output.
-   A server response alone does not verify the ChatGPT UI.
+   A catalog response to an unidentified client does not establish that
+   ChatGPT requested, imported, or exposed those tools. Verify visibility
+   and a successful tool call in a fresh ChatGPT conversation separately.
 
 ### People tools
 
@@ -711,7 +719,7 @@ contains aggregate counts.
 
 REST paths below are relative to `/v1/drama/trailers`; `/v1/drama_trailers`
 and `/api/drama/trailers` serve the same contract. MCP exposes the trailer
-tools through `/wondergate/drama-trailers` and legacy `/mcp/drama` during
+tools through `/wondergate/drama-trailers`, `/wondergate/drama`, and legacy `/mcp/drama` during
 migration, using the existing `people:read` / `people:write` scopes.
 
 | REST | MCP | Behavior |
@@ -929,7 +937,7 @@ order and duplicates. Tags are never appended to the narrative.
 REST requires `Authorization: Bearer <API_TOKEN>` and uses the paths below
 relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}` on the active Drama catalog
-(`/wondergate/drama-contents` or legacy `/mcp/drama` during migration).
+(`/wondergate/drama-contents`, `/wondergate/drama`, or legacy `/mcp/drama` during migration).
 MCP uses `people:read` for reads, plus `people:write`
 for writes. The read-only key can call read tools. The existing People, Songs,
 and Trailer tools retain their contracts. REST/OpenAPI, the MCP server, and the
@@ -1271,7 +1279,14 @@ and `0013` before deploying the Worker. D1 holds the registry with an
 auto-incrementing `id`, an immutable `drama_id`, and generated `data_path` values
 such as `/drama/the-world-of-drama/en.json`. The JSON documents live in the
 private `R2_DATA_BUCKET`, at keys like `drama/the-world-of-drama/en.json`
-without a leading slash. This API is REST-only and uses the usual bearer token.
+without a leading slash. Use REST with the usual bearer token for page writes
+and overview regeneration. Integrated Wondergate Drama exposes these reads:
+
+| MCP tool | Example arguments | Returns |
+| --- | --- | --- |
+| `list_drama_pages` | `{"is_cdn":true,"limit":5}` | Paginated registry records; flags use JSON booleans. |
+| `get_drama_page` | `{"drama_id":"the-world-of-drama"}` | Registry record with language paths and CDN readiness. |
+| `get_drama_page_document` | `{"drama_id":"the-world-of-drama","language":"th"}` | The exact stored Thai or English document and R2 metadata, with no fallback. |
 
 Annual IDs such as `life-story-2569` and `life-story-2570` use the same API.
 Their documents sit at `drama/{drama_id}/{language}.json`, alongside trailer
@@ -1422,5 +1437,5 @@ Plug'n'Play manifest.
 Launch MCP Inspector directly, targeting your Wondergate endpoint:
 
 ```sh
-npx -y @modelcontextprotocol/inspector@latest --server-url "https://connect.chornplanet.com/wondergate/drama-contents" --transport http
+npx -y @modelcontextprotocol/inspector@latest --server-url "https://connect.chornplanet.com/wondergate/drama" --transport http
 ```

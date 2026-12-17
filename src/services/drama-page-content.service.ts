@@ -2,10 +2,11 @@ import { ApiError, isApiError } from "../lib/errors";
 import { MAX_BODY_BYTES, nowIso } from "../lib/http";
 import { dramaContentLanguage } from "../schemas/drama-content.schema";
 import {
-  dramaPageDocument, type DramaPageDocument, type DramaPageIdentity, type DramaPagePatch,
+  dramaPageDocument, type DramaPageDocument, type DramaPageDocumentRecord, type DramaPageIdentity, type DramaPagePatch,
+  type DramaPageRecord,
 } from "../schemas/drama-page.schema";
 import type { AppEnv } from "../types/env";
-import { getDramaPage, setDramaPageReadiness, type DramaPageRecord } from "./drama-page.service";
+import { getDramaPage, setDramaPageReadiness } from "./drama-page.service";
 
 type Store = Pick<AppEnv, "DB" | "DRAMA_CONTENT_BUCKET">;
 export type DramaPageContentChange =
@@ -58,7 +59,9 @@ function conflict(object: R2Object | null) {
   });
 }
 
-async function toRecord(object: R2ObjectBody, page: DramaPageRecord, identity: DramaPageIdentity, expectedText?: string) {
+async function toRecord(
+  object: R2ObjectBody, page: DramaPageRecord, identity: DramaPageIdentity, expectedText?: string,
+): Promise<DramaPageDocumentRecord> {
   if (object.size > MAX_BODY_BYTES || object.key !== objectKey(page, identity.language)) {
     await object.body.cancel();
     throw verificationFailed();

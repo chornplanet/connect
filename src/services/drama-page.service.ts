@@ -1,6 +1,6 @@
 import { ApiError, errorText, isUniqueConstraintError } from "../lib/errors";
 import { nowIso } from "../lib/http";
-import type { DramaPageIdentity, DramaPageList } from "../schemas/drama-page.schema";
+import type { DramaPageIdentity, DramaPageList, DramaPageRecord } from "../schemas/drama-page.schema";
 
 type Row = {
   id: number;
@@ -13,7 +13,7 @@ type Row = {
   deleted_at: string | null;
 };
 
-function fromRow(row: Row) {
+function fromRow(row: Row): DramaPageRecord {
   const { id, drama_id, data_path, is_cdn, version, created_at, updated_at, deleted_at } = row;
   return {
     drama: { id, drama_id, data_path: JSON.parse(data_path) as Record<DramaPageIdentity["language"], string>, is_cdn: Boolean(is_cdn) },
@@ -21,7 +21,6 @@ function fromRow(row: Row) {
   };
 }
 
-export type DramaPageRecord = ReturnType<typeof fromRow>;
 const columns = "id, drama_id, data_path, is_cdn, version, created_at, updated_at, deleted_at";
 
 function selectPage(db: D1Database, id: string) {
