@@ -1205,6 +1205,8 @@ G:\My Drive\Chorn Planet\drama\life-story-2569\the-missing-sky\desktop\open_grap
 The builder reads R2 manifest JSON in memory and checks existing output
 metadata. It reads no image bytes from R2 and writes only generated images
 to Drive. It preserves existing local output files and does not upload to R2.
+For manual R2 inspection, use `wrangler r2 object get --remote --pipe` so
+Wrangler does not create a directory tree in the checkout.
 Manually upload the generated files beneath `drama/` using the same R2 keys
 and `image/webp` or `image/png` content types. For Classroom, the manifest
 expects the base PNG at `square/s.default.png`; upload the existing local
@@ -1226,7 +1228,7 @@ for the encoder tests.
 1. After explicit approval, verify the six IDs and slugs in `0016`, confirm
    the pending D1 migration, and take a private D1 snapshot and recovery
    bookmark. Apply `pnpm db:migrate:remote`, verify the new flags, and deploy
-   `pnpm deploy` from verified `main`. Verify health and authenticated reads.
+   `pnpm run deploy` from verified `main`. Verify health and authenticated reads.
 2. To normalize the existing manifests, set `CLOUDFLARE_ACCOUNT_ID`,
    `R2_DATA_BUCKET`, and `R2_ASSET_BUCKET` for
    the verified target. Use R2 S3 credentials scoped to those buckets through
