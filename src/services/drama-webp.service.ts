@@ -1,4 +1,4 @@
-import { dramaAssetKey, dramaImageEntries, readDramaImageManifest } from "../lib/drama-media";
+import { dramaAssetKey, dramaImageEntries, readDramaImageManifest, type DramaImageManifest } from "../lib/drama-media";
 import { ApiError } from "../lib/errors";
 import type { AppEnv } from "../types/env";
 
@@ -24,10 +24,60 @@ export function webpResult(id: string): WebpResult {
 }
 
 const eligibility = "deleted_at IS NULL AND is_base_png = 1 AND is_created_webp_open_graph = 0";
+const cleanupEligibility = "deleted_at IS NULL AND is_created_webp_open_graph = 1";
 
 export async function eligibleWebpTrailers(db: D1Database) {
   return (await db.prepare(`SELECT drama_trailer_id FROM drama_trailers WHERE ${eligibility} ORDER BY id`)
     .all<{ drama_trailer_id: string }>()).results;
+}
+
+export async function completedWebpTrailers(db: D1Database) {
+  return (await db.prepare(`SELECT drama_trailer_id FROM drama_trailers WHERE ${cleanupEligibility} ORDER BY id`)
+    .all<{ drama_trailer_id: string }>()).results;
+}
+
+function imagePlan(manifest: DramaImageManifest, directory: string) {
+  const images = [...dramaImageEntries(manifest)];
+  const sources = new Set<string>();
+  for (const { image } of images) {
+    const key = dramaAssetKey(image.src, directory);
+    if (!key?.endsWith(".png")) return null;
+    sources.add(key);
+  }
+  const targets = new Map<string, string>();
+  for (const { variants } of images) {
+    for (const { name, variant } of variants) {
+      const key = dramaAssetKey(variant.src, directory);
+      const format = name === "open_graph" ? "png" : "webp";
+      if (!key?.endsWith(`.${format}`) || targets.has(key) || sources.has(key)) return null;
+      targets.set(key, `image/${format}`);
+    }
+  }
+  return { images, sources, targets };
+}
+
+function verifiedAsset(asset: R2Object | null | undefined, contentType: string) {
+  return asset && asset.size > 0 && !asset.customMetadata?.deleted_at && asset.httpMetadata?.contentType === contentType;
+}
+
+async function saveVerifiedManifest(
+  data: R2Bucket, object: R2Object, stored: { manifest: DramaImageManifest; text: string },
+) {
+  const text = `${JSON.stringify(stored.manifest, null, 2)}\n`;
+  const saved = text === stored.text ? object : await data.put(object.key, text, {
+    onlyIf: { etagMatches: object.etag },
+    httpMetadata: { ...object.httpMetadata, contentType: "application/json; charset=utf-8" },
+    customMetadata: object.customMetadata,
+    storageClass: object.storageClass,
+  });
+  const verified = saved && await data.get(object.key);
+  if (!verified || verified.version !== saved?.version) {
+    await verified?.body.cancel();
+    return { code: "IMAGE_MANIFEST_CONFLICT", message: "The image manifest changed during verification. Retry after reviewing it." };
+  }
+  if (await verified.text() !== text) {
+    return { code: "IMAGE_MANIFEST_VERIFICATION_FAILED", message: "The saved manifest could not be verified." };
+  }
 }
 
 // Runs inside the same per-trailer coordinator as content writes and readiness checks.
@@ -54,28 +104,14 @@ export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResu
   const stored = await readDramaImageManifest(object, id);
   if (!stored) return fail("IMAGE_MANIFEST_INVALID", "The trailer image manifest is invalid.");
 
-  const images = [...dramaImageEntries(stored.manifest)];
-  const sources = new Set(images.map(({ image }) => image.src));
-  const targets = new Set<string>();
-  for (const { image, variants } of images) {
-    if (!dramaAssetKey(image.src, directory) || !image.src.endsWith(".png")) {
-      return fail("IMAGE_MANIFEST_INVALID", "A base PNG path is invalid.");
-    }
-    for (const { name, variant } of variants) {
-      const suffix = name === "open_graph" ? ".png" : ".webp";
-      if (!dramaAssetKey(variant.src, directory) || !variant.src.endsWith(suffix) ||
-          targets.has(variant.src) || sources.has(variant.src)) {
-        return fail("IMAGE_MANIFEST_INVALID", "A variant destination is invalid or duplicated.");
-      }
-      targets.add(variant.src);
-    }
-  }
+  const plan = imagePlan(stored.manifest, directory);
+  if (!plan) return fail("IMAGE_MANIFEST_INVALID", "A base PNG or variant destination is invalid or conflicting.");
 
-  for (const { variants } of images) {
-    await Promise.all(variants.map(async ({ name, variant }) => {
-      const asset = await assets.head(variant.src.slice("/assets/".length));
-      const type = name === "open_graph" ? "image/png" : "image/webp";
-      if (asset && asset.size > 0 && !asset.customMetadata?.deleted_at && asset.httpMetadata?.contentType === type) {
+  for (const { variants } of plan.images) {
+    await Promise.all(variants.map(async ({ variant }) => {
+      const key = variant.src.slice("/assets/".length);
+      const asset = await assets.head(key);
+      if (verifiedAsset(asset, plan.targets.get(key)!)) {
         variant.is_generated = true;
         result.existing++;
       } else {
@@ -86,21 +122,8 @@ export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResu
     }));
   }
 
-  const text = `${JSON.stringify(stored.manifest, null, 2)}\n`;
-  const metadata = { ...object.httpMetadata, contentType: "application/json; charset=utf-8" };
-  const saved = text === stored.text ? object : await data.put(manifestKey, text, {
-    onlyIf: { etagMatches: object.etag },
-    httpMetadata: metadata,
-    customMetadata: object.customMetadata,
-  });
-  const verified = saved && await data.get(manifestKey);
-  if (!saved || !verified || verified.version !== saved.version) {
-    await verified?.body.cancel();
-    return fail("IMAGE_MANIFEST_CONFLICT", "The image manifest changed during verification. Retry after reviewing it.");
-  }
-  if (await verified.text() !== text) {
-    return fail("IMAGE_MANIFEST_VERIFICATION_FAILED", "The saved manifest could not be verified.");
-  }
+  const error = await saveVerifiedManifest(data, object, stored);
+  if (error) return fail(error.code, error.message);
   if (result.failed) return fail("IMAGE_VARIANTS_INVALID", "Some uploaded image variants are empty or have an invalid content type.");
   if (result.missing) return { ...result, status: "pending_upload" };
 
@@ -110,4 +133,64 @@ export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResu
     return fail("TRAILER_CHANGED", "The trailer changed during image verification. Review it before retrying.");
   }
   return { ...result, status: "completed", is_created_webp_open_graph: true };
+}
+
+export type WebpCleanupResult = {
+  drama_trailer_id: string;
+  status: "cleaned" | "skipped" | "failed";
+  removed: number;
+  already_absent: number;
+  error?: { code: string; message: string };
+};
+
+// Runs in the same per-trailer coordinator as verification and content writes.
+export async function cleanDramaBaseImages(env: AppEnv, id: string): Promise<WebpCleanupResult> {
+  const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets } = env;
+  if (!data || !assets) throw webpUnavailable();
+  const result: WebpCleanupResult = { drama_trailer_id: id, status: "skipped", removed: 0, already_absent: 0 };
+  function fail(code: string, message: string): WebpCleanupResult {
+    return { ...result, status: "failed", error: { code, message } };
+  }
+  const row = await env.DB.prepare(`SELECT year FROM drama_trailers WHERE drama_trailer_id = ? AND ${cleanupEligibility}`)
+    .bind(id).first<{ year: number }>();
+  if (!row) return result;
+
+  const directory = `drama/life-story-${row.year + 543}/${id}`;
+  const object = await data.get(`${directory}/image.json`);
+  if (!object) return fail("IMAGE_MANIFEST_MISSING", "The trailer image manifest does not exist.");
+  const stored = await readDramaImageManifest(object, id);
+  const plan = stored && imagePlan(stored.manifest, directory);
+  if (!stored || !plan) return fail("IMAGE_MANIFEST_INVALID", "The trailer image manifest is invalid.");
+  if (plan.images.some(({ variants }) => variants.some(({ variant }) => !variant.is_generated))) {
+    return fail("IMAGE_VARIANTS_UNVERIFIED", "The manifest does not mark every variant as verified.");
+  }
+  if (id === "classroom-behind-the-screen" && row.year === 2026) {
+    const legacySquare = `${directory}/square/s.square.png`;
+    if (plan.targets.has(legacySquare)) return fail("IMAGE_MANIFEST_INVALID", "The legacy base conflicts with a variant.");
+    plan.sources.add(legacySquare);
+  }
+
+  const listed = new Map<string, R2Object>();
+  let cursor: string | undefined;
+  do {
+    const page = await assets.list({ prefix: `${directory}/`, cursor, include: ["httpMetadata", "customMetadata"] });
+    for (const asset of page.objects) {
+      if (plan.sources.has(asset.key) || plan.targets.has(asset.key)) listed.set(asset.key, asset);
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  if ([...plan.targets].some(([key, type]) => !verifiedAsset(listed.get(key), type))) {
+    return fail("IMAGE_VARIANTS_UNAVAILABLE", "Some verified variants are missing or invalid in the asset bucket.");
+  }
+  const existing = [...plan.sources].filter((key) => listed.has(key));
+  result.already_absent = plan.sources.size - existing.length;
+  const needsMarkers = plan.images.some(({ image }) => !image.is_remove);
+  if (!needsMarkers && !existing.length) return result;
+  for (const { image } of plan.images) image.is_remove = true;
+  const error = await saveVerifiedManifest(data, object, stored);
+  if (error) return fail(error.code, error.message);
+
+  // The manifest stays marked if a delete is interrupted, so a retry can finish.
+  if (existing.length) await assets.delete(existing);
+  return { ...result, status: "cleaned", removed: existing.length };
 }

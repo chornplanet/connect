@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { dramaImageEntries, dramaImageManifest, type DramaImageManifest } from "../src/lib/drama-media";
+import { buildDramaMedia, dramaImageEntries, dramaImageManifest, type DramaImageManifest } from "../src/lib/drama-media";
+import { cleanDramaBaseImages, verifyDramaWebp } from "../src/services/drama-webp.service";
 import { contentPayload, createContentParent } from "./drama-content-helpers";
 import { api, jsonBody } from "./helpers";
 
@@ -79,4 +80,79 @@ it("rejects regenerate in canonical manifests without requiring generation marke
   expect(dramaImageManifest.shape.image.shape.square.element.shape.mobile.safeParse({
     src: "image.webp", alt: "", width: 1, height: 1, quality: 80, regenerate: false,
   }).success).toBe(false);
+});
+
+it("cleans only verified base PNGs, including Classroom's legacy key, and preserves readiness", async () => {
+  const id = "classroom-behind-the-screen";
+  const directory = `drama/life-story-2569/${id}`;
+  const imageKey = `${directory}/image.json`;
+  const legacy = `${directory}/square/s.square.png`;
+  const data = env.DRAMA_CONTENT_BUCKET!;
+  const assets = env.DRAMA_ASSET_BUCKET!;
+  const post = { method: "POST" };
+  const endpoint = "/v1/build_webp/clean_images";
+  const cleanup = async () => {
+    const response = await api(endpoint, post);
+    expect(response.status).toBe(200);
+    const { data } = await response.json<{ data: { results: Array<{ drama_trailer_id: string }> } }>();
+    return data.results.find(({ drama_trailer_id }) => drama_trailer_id === id);
+  };
+  const read = async () => (await data.get(imageKey))!.json<DramaImageManifest>();
+  const key = (src: string) => src.slice("/assets/".length);
+
+  expect((await api(endpoint, post, null)).status).toBe(401);
+  expect((await createContentParent(id)).status).toBe(201);
+  expect((await api("/v1/drama/contents/th", jsonBody(contentPayload(id)))).status).toBe(201);
+  expect(await cleanup()).toBeUndefined();
+  const entries = [...dramaImageEntries(await read())];
+  const video = key(buildDramaMedia(id, directory).video.vdo.short[0].src);
+  await assets.put(video, "intro video", { httpMetadata: { contentType: "video/mp4" } });
+  await assets.put(legacy, "legacy base PNG");
+  for (const { image, variants } of entries) {
+    if (image !== entries[0].image) await assets.put(key(image.src), "base PNG");
+    for (const { name, variant } of variants) {
+      await assets.put(key(variant.src), "variant", {
+        httpMetadata: { contentType: name === "open_graph" ? "image/png" : "image/webp" },
+      });
+    }
+  }
+  await env.DB.prepare("UPDATE drama_trailers SET is_base_png = 1 WHERE drama_trailer_id = ?").bind(id).run();
+  expect(await verifyDramaWebp(env, id)).toMatchObject({ status: "completed", existing: 37 });
+
+  const openGraph = key(entries[1].variants.find(({ name }) => name === "open_graph")!.variant.src);
+  await assets.delete(openGraph);
+  expect(await cleanup()).toMatchObject({ status: "failed", error: { code: "IMAGE_VARIANTS_UNAVAILABLE" } });
+  expect(await assets.head(legacy)).not.toBeNull();
+  expect((await read()).image.square[0].is_remove).toBeUndefined();
+  await assets.put(openGraph, "open graph", { httpMetadata: { contentType: "image/png" } });
+
+  // A stale manifest must prevent asset deletion.
+  const conflict = new Proxy(data, {
+    get(bucket, property) {
+      if (property === "put") return async () => null;
+      const value = Reflect.get(bucket, property);
+      return typeof value === "function" ? value.bind(bucket) : value;
+    },
+  });
+  expect(await cleanDramaBaseImages({ ...env, DB: env.DB, DRAMA_ASSET_BUCKET: assets, DRAMA_CONTENT_BUCKET: conflict }, id))
+    .toMatchObject({ status: "failed", error: { code: "IMAGE_MANIFEST_CONFLICT" } });
+  expect(await assets.head(legacy)).not.toBeNull();
+
+  const results = await Promise.all([cleanup(), cleanup()]);
+  expect(results).toEqual(expect.arrayContaining([
+    expect.objectContaining({ status: "cleaned", removed: 12, already_absent: 1 }),
+    expect.objectContaining({ status: "skipped", removed: 0, already_absent: 13 }),
+  ]));
+  for (const { image, variants } of dramaImageEntries(await read())) {
+    expect(image.is_remove).toBe(true);
+    expect(await assets.head(key(image.src))).toBeNull();
+    expect(variants.every(({ variant }) => variant.is_generated)).toBe(true);
+  }
+  expect(await assets.head(legacy)).toBeNull();
+  expect(await assets.head(openGraph)).not.toBeNull();
+  expect(await assets.head(video)).not.toBeNull();
+  expect((await api("/v1/drama/contents/en", jsonBody(contentPayload(id, "en")))).status).toBe(201);
+  expect([...dramaImageEntries(await read())].every(({ image }) => image.is_remove)).toBe(true);
+  const readiness = await api(`/v1/drama/trailers/${id}/asset-readiness`, post);
+  expect(await readiness.json()).toMatchObject({ data: { is_asset_image: true, is_asset_video: true } });
 });

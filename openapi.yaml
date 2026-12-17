@@ -386,7 +386,7 @@ components:
             <<: *dramaTrailerFields
             id: { type: integer, minimum: 1, readOnly: true }
             is_cdn_data: { type: boolean, readOnly: true, description: "Connect has verified both active languages and three derived R2 objects. Does not indicate actual media availability." }
-            is_asset_image: { type: boolean, readOnly: true, description: All image manifest sources were verified in the asset bucket. }
+            is_asset_image: { type: boolean, readOnly: true, description: All required image manifest sources were verified in the asset bucket. Base PNGs marked is_remove are excluded. }
             is_asset_video: { type: boolean, readOnly: true, description: All video manifest sources were verified in the asset bucket. }
             is_base_png: { type: boolean, readOnly: true, description: Base PNGs are marked ready for variant generation. }
             is_created_webp_open_graph: { type: boolean, readOnly: true, description: All WebP and Open Graph variants were verified. }
@@ -1906,6 +1906,51 @@ paths:
                             error:
                               type: object
                               additionalProperties: false
+                              required: [code, message]
+                              properties:
+                                code: { type: string }
+                                message: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/build_webp/clean_images:
+    post:
+      tags: [Drama Trailers]
+      summary: Remove base PNGs after manual variant upload and verification
+      description: >
+        For active trailers with is_created_webp_open_graph true, rechecks uploaded variants,
+        marks base records is_remove in the data bucket, then removes their PNGs from the asset bucket.
+        This can be retried after a partial failure.
+      responses:
+        "200":
+          description: Cleanup summary, including individual trailer failures and already-clean trailers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [eligible, cleaned, skipped, failed, removed, results]
+                    properties:
+                      eligible: { type: integer, minimum: 0 }
+                      cleaned: { type: integer, minimum: 0 }
+                      skipped: { type: integer, minimum: 0 }
+                      failed: { type: integer, minimum: 0 }
+                      removed: { type: integer, minimum: 0 }
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          required: [drama_trailer_id, status, removed, already_absent]
+                          properties:
+                            drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                            status: { type: string, enum: [cleaned, skipped, failed] }
+                            removed: { type: integer, minimum: 0 }
+                            already_absent: { type: integer, minimum: 0 }
+                            error:
+                              type: object
                               required: [code, message]
                               properties:
                                 code: { type: string }
