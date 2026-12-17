@@ -1867,10 +1867,12 @@ paths:
   /v1/build_webp/start:
     post:
       tags: [Drama Trailers]
-      summary: Verify manually uploaded Drama WebP and Open Graph variants
+      summary: Finalize uploaded Drama trailer media
       description: >
-        Synchronously checks R2 for uploaded variants for active trailers with base PNGs ready and generation incomplete.
-        Verified variants are marked in image.json. Run again after uploading any missing variants.
+        Synchronously verifies the uploaded WebP and Open Graph variants and intro MP4 in R2 for active trailers
+        with base PNGs ready and generation incomplete. For each verified trailer, regenerates the Drama overview,
+        then cleans its R2 base PNGs and sets the completion flag. Retry after uploading missing media or resolving
+        an overview or cleanup failure.
       responses:
         "200":
           description: Batch summary, including individual trailer failures. A concurrent batch can finish a trailer first, reported as skipped.
@@ -1903,6 +1905,8 @@ paths:
                             missing: { type: integer, minimum: 0 }
                             failed: { type: integer, minimum: 0 }
                             is_created_webp_open_graph: { type: boolean }
+                            video_status: { type: string, enum: [verified, missing, invalid] }
+                            removed_base_pngs: { type: integer, minimum: 0 }
                             error:
                               type: object
                               additionalProperties: false

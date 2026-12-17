@@ -1,12 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { openAsBlob, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { parseEnv } from "node:util";
 import { getPlatformProxy, unstable_readConfig } from "wrangler";
 
 const groups = { square: 1, desktop: 1, verticals: 10 };
 const maxManifestBytes = 512 * 1024;
 const assetSuffix = /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/;
+const trailerSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const driveRoot = "/mnt/g/My Drive/Chorn Planet";
 
 function assetKey(src, directory, extension) {
   const prefix = `/assets/${directory}/`;
@@ -49,16 +53,80 @@ function buildPlan(manifest, trailer, directory) {
   return jobs;
 }
 
-async function stageTrailer(env, trailer, directory) {
+function validObject(object, contentType) {
+  return object && object.size > 0 && object.httpMetadata?.contentType === contentType && !object.customMetadata?.deleted_at;
+}
+
+async function missingVideo(env, trailer, directory) {
+  const manifest = JSON.parse(await readObject(env.DATA, `${directory}/video.json`, maxManifestBytes));
+  const videos = manifest.vdo?.short;
+  if (manifest.drama_trailer_id !== trailer || !Array.isArray(videos) || videos.length !== 1 ||
+      videos[0]?.ratio !== "9:16" || videos[0]?.category !== "intro") {
+    throw new Error("Invalid intro video in the R2 manifest.");
+  }
+  const key = assetKey(videos[0].src, directory, ".mp4");
+  if (!key.startsWith(`${directory}/video/`)) throw new Error("Invalid intro video destination.");
+  const contentType = "video/mp4";
+  const existing = await env.ASSETS.head(key);
+  if (existing && !validObject(existing, contentType)) {
+    throw new Error(`Invalid object already in R2: ${key}`);
+  }
+  return existing ? null : { key, contentType };
+}
+
+async function localAsset(root, { key, contentType }) {
+  const expected = join(root, key);
+  let file;
+  try {
+    file = await realpath(expected);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    throw new Error(`Missing local file: ${key}`);
+  }
+  if (file !== expected || !(await stat(file)).isFile()) {
+    throw new Error(`Invalid local file: ${key}`);
+  }
+  const body = await openAsBlob(file, { type: contentType });
+  if (body.size === 0) throw new Error(`Empty local file: ${key}`);
+  if (contentType === "video/mp4") {
+    const header = Buffer.from(await body.slice(0, 12).arrayBuffer());
+    if (header.length !== 12 || header.toString("ascii", 4, 8) !== "ftyp") {
+      throw new Error(`Invalid MP4 file: ${key}`);
+    }
+  }
+  return { key, contentType, body };
+}
+
+async function uploadBatch(assets, batch, totals) {
+  const root = await realpath(driveRoot);
+  const files = await Promise.all(batch.map((asset) => localAsset(root, asset)));
+  for (const { key, contentType, body } of files) {
+    const saved = await assets.put(key, body, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType },
+    });
+    const verified = saved && await assets.head(key);
+    if (!verified || verified.etag !== saved.etag || verified.size !== body.size || !validObject(verified, contentType)) {
+      throw new Error(`Upload could not be verified: ${key}. Review the object and retry.`);
+    }
+    totals.uploaded++;
+  }
+}
+
+async function stageTrailer(env, trailer, directory, upload) {
   const manifest = JSON.parse(await readObject(env.DATA, `${directory}/image.json`, maxManifestBytes));
   const totals = { staged: 0, already_staged: 0, already_uploaded: 0, failed: 0 };
+  const batch = [];
+  const video = upload ? await missingVideo(env, trailer, directory) : null;
   for (const { group, index, source, variants } of buildPlan(manifest, trailer, directory)) {
     const missing = [];
     const uploaded = await Promise.all(variants.map(({ key }) => env.ASSETS.head(key)));
     for (const [position, { key, contentType }] of variants.entries()) {
       const target = uploaded[position];
-      if (!target) missing.push(key);
-      else if (target.size > 0 && target.httpMetadata?.contentType === contentType && !target.customMetadata?.deleted_at) {
+      if (!target) {
+        missing.push(key);
+        batch.push({ key, contentType });
+      } else if (validObject(target, contentType)) {
         totals.already_uploaded++;
       } else {
         totals.failed++;
@@ -83,12 +151,29 @@ async function stageTrailer(env, trailer, directory) {
       console.error(`${source}: ${error.message}`);
     }
   }
+  if (upload) {
+    totals.uploaded = 0;
+    if (video) batch.push(video);
+    else totals.already_uploaded++;
+    if (totals.failed === 0 && batch.length) {
+      try {
+        await uploadBatch(env.ASSETS, batch, totals);
+      } catch (error) {
+        totals.failed = batch.length - totals.uploaded;
+        console.error(`${trailer}: ${error.message}`);
+      }
+    }
+  }
   console.log(JSON.stringify({ drama_trailer_id: trailer, ...totals }));
   return totals.failed === 0;
 }
 
 async function main() {
-  if (process.argv.length !== 2) throw new Error("Run pnpm build:webp from the Connect repository root.");
+  const args = process.argv.slice(2);
+  const upload = args.length === 3 && args[0] === "--upload" && args[1] === "--trailer" && trailerSlug.test(args[2]);
+  if (args.length && !upload) {
+    throw new Error("Use pnpm build:webp or pnpm build:webp --upload --trailer <trailer-slug> from the Connect repository root.");
+  }
   let local = {};
   try {
     local = parseEnv(readFileSync(".env", "utf8"));
@@ -116,13 +201,17 @@ async function main() {
   let proxy;
   try {
     proxy = await getPlatformProxy({ configPath, persist: false });
-    const { results } = await proxy.env.DB.prepare(`SELECT drama_trailer_id, year FROM drama_trailers
-      WHERE deleted_at IS NULL AND is_base_png = 1 AND is_created_webp_open_graph = 0 ORDER BY id`).all();
-    console.log(`Found ${results.length} eligible D1 trailer(s). Writing derived images under /mnt/g/My Drive/Chorn Planet/drama.`);
+    const select = "SELECT drama_trailer_id, year FROM drama_trailers WHERE deleted_at IS NULL";
+    const query = upload
+      ? proxy.env.DB.prepare(`${select} AND drama_trailer_id = ? AND (is_base_png = 1 OR is_created_webp_open_graph = 1)`).bind(args[2])
+      : proxy.env.DB.prepare(`${select} AND is_base_png = 1 AND is_created_webp_open_graph = 0 ORDER BY id`);
+    const { results } = await query.all();
+    if (upload && results.length !== 1) throw new Error("The selected active trailer is not ready for media upload.");
+    console.log(`Found ${results.length} eligible D1 trailer(s). Writing derived images under ${driveRoot}/drama.`);
     for (const { drama_trailer_id: trailer, year } of results) {
       try {
-        if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(trailer) || !Number.isInteger(year)) throw new Error("Invalid D1 trailer identity.");
-        if (!await stageTrailer(proxy.env, trailer, `drama/life-story-${year + 543}/${trailer}`)) process.exitCode = 1;
+        if (!trailerSlug.test(trailer) || !Number.isInteger(year)) throw new Error("Invalid D1 trailer identity.");
+        if (!await stageTrailer(proxy.env, trailer, `drama/life-story-${year + 543}/${trailer}`, upload)) process.exitCode = 1;
       } catch (error) {
         console.error(`${trailer}: ${error.message}`);
         process.exitCode = 1;

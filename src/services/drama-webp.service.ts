@@ -1,6 +1,8 @@
-import { dramaAssetKey, dramaImageEntries, readDramaImageManifest, type DramaImageManifest } from "../lib/drama-media";
-import { ApiError } from "../lib/errors";
+import { dramaAssetKey, dramaImageEntries, dramaVideoManifest, readDramaImageManifest, type DramaImageManifest } from "../lib/drama-media";
+import { ApiError, isApiError } from "../lib/errors";
+import { MAX_BODY_BYTES } from "../lib/http";
 import type { AppEnv } from "../types/env";
+import { regenerateDramaOverview } from "./drama-overview.service";
 
 export function webpUnavailable() {
   return new ApiError(503, "BUILD_WEBP_UNAVAILABLE", "Image verification storage or coordination is not configured.");
@@ -13,6 +15,8 @@ export type WebpResult = {
   missing: number;
   failed: number;
   is_created_webp_open_graph: boolean;
+  video_status?: "verified" | "missing" | "invalid";
+  removed_base_pngs?: number;
   error?: { code: string; message: string };
 };
 
@@ -58,6 +62,22 @@ function imagePlan(manifest: DramaImageManifest, directory: string) {
 
 function verifiedAsset(asset: R2Object | null | undefined, contentType: string) {
   return asset && asset.size > 0 && !asset.customMetadata?.deleted_at && asset.httpMetadata?.contentType === contentType;
+}
+
+async function verifyIntroVideo(data: R2Bucket, assets: R2Bucket, id: string, directory: string) {
+  const object = await data.get(`${directory}/video.json`);
+  if (!object) return "invalid";
+  if (object.size > MAX_BODY_BYTES || object.customMetadata?.deleted_at) {
+    await object.body.cancel();
+    return "invalid";
+  }
+  const manifest = dramaVideoManifest.safeParse(await object.json().catch(() => null));
+  if (!manifest.success || manifest.data.drama_trailer_id !== id) return "invalid";
+  const key = dramaAssetKey(manifest.data.vdo.short[0].src, directory);
+  if (!key?.startsWith(`${directory}/video/`) || !key.endsWith(".mp4")) return "invalid";
+  const asset = await assets.head(key);
+  if (!asset) return "missing";
+  return verifiedAsset(asset, "video/mp4") ? "verified" : "invalid";
 }
 
 async function saveVerifiedManifest(
@@ -127,6 +147,33 @@ export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResu
   if (result.failed) return fail("IMAGE_VARIANTS_INVALID", "Some uploaded image variants are empty or have an invalid content type.");
   if (result.missing) return { ...result, status: "pending_upload" };
 
+  result.video_status = await verifyIntroVideo(data, assets, id, directory);
+  if (result.video_status === "missing") return { ...result, status: "pending_upload" };
+  if (result.video_status === "invalid") {
+    return fail("INTRO_VIDEO_INVALID", "The intro video manifest or uploaded MP4 is invalid.");
+  }
+
+  // Only the verified display variants and intro video are needed for publication.
+  const ready = await env.DB.prepare(`UPDATE drama_trailers SET is_asset_image = 1, is_asset_video = 1
+    WHERE drama_trailer_id = ? AND year = ? AND ${eligibility}`).bind(id, row.year).run();
+  if (ready.meta.changes !== 1) {
+    return fail("TRAILER_CHANGED", "The trailer changed during media verification. Review it before retrying.");
+  }
+  try {
+    await regenerateDramaOverview(env);
+  } catch (error) {
+    return fail(isApiError(error) ? error.code : "DRAMA_OVERVIEW_FAILED", "Drama overview could not be regenerated. Retry to resume.");
+  }
+
+  try {
+    const cleanup = await cleanVerifiedBaseImages(data, assets, id, row.year);
+    if (cleanup.error) return fail(cleanup.error.code, cleanup.error.message);
+    result.removed_base_pngs = cleanup.removed;
+  } catch {
+    return fail("CLEAN_IMAGES_FAILED", "Base PNG cleanup could not be completed. Retry to resume.");
+  }
+
+  // Keep the trailer eligible until the overview and cleanup have both succeeded.
   const update = await env.DB.prepare(`UPDATE drama_trailers SET is_created_webp_open_graph = 1
     WHERE drama_trailer_id = ? AND year = ? AND ${eligibility}`).bind(id, row.year).run();
   if (update.meta.changes !== 1) {
@@ -147,15 +194,18 @@ export type WebpCleanupResult = {
 export async function cleanDramaBaseImages(env: AppEnv, id: string): Promise<WebpCleanupResult> {
   const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets } = env;
   if (!data || !assets) throw webpUnavailable();
+  const row = await env.DB.prepare(`SELECT year FROM drama_trailers WHERE drama_trailer_id = ? AND ${cleanupEligibility}`)
+    .bind(id).first<{ year: number }>();
+  if (!row) return { drama_trailer_id: id, status: "skipped", removed: 0, already_absent: 0 };
+  return cleanVerifiedBaseImages(data, assets, id, row.year);
+}
+
+async function cleanVerifiedBaseImages(data: R2Bucket, assets: R2Bucket, id: string, year: number): Promise<WebpCleanupResult> {
   const result: WebpCleanupResult = { drama_trailer_id: id, status: "skipped", removed: 0, already_absent: 0 };
   function fail(code: string, message: string): WebpCleanupResult {
     return { ...result, status: "failed", error: { code, message } };
   }
-  const row = await env.DB.prepare(`SELECT year FROM drama_trailers WHERE drama_trailer_id = ? AND ${cleanupEligibility}`)
-    .bind(id).first<{ year: number }>();
-  if (!row) return result;
-
-  const directory = `drama/life-story-${row.year + 543}/${id}`;
+  const directory = `drama/life-story-${year + 543}/${id}`;
   const object = await data.get(`${directory}/image.json`);
   if (!object) return fail("IMAGE_MANIFEST_MISSING", "The trailer image manifest does not exist.");
   const stored = await readDramaImageManifest(object, id);
@@ -164,7 +214,7 @@ export async function cleanDramaBaseImages(env: AppEnv, id: string): Promise<Web
   if (plan.images.some(({ variants }) => variants.some(({ variant }) => !variant.is_generated))) {
     return fail("IMAGE_VARIANTS_UNVERIFIED", "The manifest does not mark every variant as verified.");
   }
-  if (id === "classroom-behind-the-screen" && row.year === 2026) {
+  if (id === "classroom-behind-the-screen" && year === 2026) {
     const legacySquare = `${directory}/square/s.square.png`;
     if (plan.targets.has(legacySquare)) return fail("IMAGE_MANIFEST_INVALID", "The legacy base conflicts with a variant.");
     plan.sources.add(legacySquare);

@@ -1211,20 +1211,33 @@ G:\My Drive\Chorn Planet\drama\life-story-2569\the-missing-sky\desktop\open_grap
 ```
 
 The builder reads R2 manifest JSON in memory and checks existing output
-metadata. It reads no image bytes from R2 and writes only generated images
-to Drive. It preserves existing local output files and does not upload to R2.
+metadata. It reads no image bytes from R2 and preserves existing local output
+files. Without `--upload`, it only stages derived images on Drive.
+
+To stage and upload one trailer in the same run, use
+`pnpm build:webp --upload --trailer <trailer-slug>`. Put the intro MP4 on Drive
+at the full key from R2 `video.json` (for example,
+`drama/life-story-2569/one-vote-for-tomorrow/video/short.intro.mp4`).
+The command stages the missing image variants, preflights the local files for
+all missing uploads, then uploads the variants and intro MP4 with their
+respective content types. Valid objects already in R2 are skipped. If a batch
+stops partway through, rerun it to upload the remaining files.
+
 For manual R2 inspection, use `wrangler r2 object get --remote --pipe` so
-Wrangler does not create a directory tree in the checkout.
-Manually upload the generated files beneath `drama/` using the same R2 keys
-and `image/webp` or `image/png` content types.
+Wrangler does not create a directory tree in the checkout. For manual uploads,
+use the same R2 keys and `image/webp`, `image/png`, or `video/mp4` content types.
 
 After uploading, call `POST /v1/build_webp/start` with the Connect Bearer token
-and no request body. Connect checks the uploaded objects, records
-`is_generated: true` in R2 `image.json`, and sets the D1 completion flag once
-every variant is verified. Review `pending_upload` and `failed` in the `200`
-response.
+and no request body. For each eligible trailer, Connect verifies all image
+variants and the intro MP4 in R2, records `is_generated: true` in `image.json`,
+and regenerates `drama/overview.json` using the same logic as
+`POST /v1/drama/overview`. Only after the overview is saved does it mark and
+delete the trailer's R2 base PNGs and set the D1 completion flag. Review
+`pending_upload` and `failed` in the `200` response; retry the same request
+after resolving a missing upload, overview error, or interrupted cleanup.
 
-Call `POST /v1/build_webp/clean_images` with the same Bearer token and no body.
+For standalone cleanup of already-completed trailers, call
+`POST /v1/build_webp/clean_images` with the same Bearer token and no body.
 For active trailers with verified variants, Connect rechecks the R2 variants,
 records `is_remove: true` on the base records in `R2_DATA_BUCKET`'s `image.json`,
 and deletes the base PNGs from `R2_ASSET_BUCKET`. This includes Classroom's

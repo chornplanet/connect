@@ -26,11 +26,11 @@ buildWebpRoutes.post("/start", async (c) => {
     } catch {
       result = {
         ...webpResult(id), status: "failed",
-        error: { code: "BUILD_WEBP_FAILED", message: "Uploaded images could not be verified. Retry to resume." },
+        error: { code: "BUILD_WEBP_FAILED", message: "Uploaded media could not be finalized. Retry to resume." },
       };
     }
     if (result.error) {
-      console.warn("Drama image verification failed", {
+      console.warn("Drama media finalization failed", {
         request_id: requestId(c), drama_trailer_id: id, code: result.error.code,
         existing: result.existing, missing: result.missing, failed: result.failed,
       });

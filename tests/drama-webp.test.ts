@@ -62,12 +62,61 @@ it("verifies manually uploaded variants, persists partial progress, and serializ
       }
     }
   }
+  const video = buildDramaMedia(id, directory).video.vdo.short[0].src.slice("/assets/".length);
+  const base = manifest.image.square[0].src.slice("/assets/".length);
+  await assets.put(base, "base PNG");
+  expect(await start()).toMatchObject({
+    pending_upload: 1,
+    results: [{ status: "pending_upload", existing: 37, missing: 0, video_status: "missing" }],
+  });
+  expect(await data.head("drama/overview.json")).toBeNull();
+  expect(await assets.head(base)).not.toBeNull();
+
+  await assets.put(video, "uploaded video", { httpMetadata: { contentType: "video/mp4" } });
+  const conflict = new Proxy(data, {
+    get(bucket, property) {
+      if (property === "put") {
+        return (key: string, value: string, options: R2PutOptions) =>
+          key === "drama/overview.json" ? Promise.resolve(null) : bucket.put(key, value, options);
+      }
+      const value = Reflect.get(bucket, property);
+      return typeof value === "function" ? value.bind(bucket) : value;
+    },
+  });
+  expect(await verifyDramaWebp({ ...env, DB: env.DB, DRAMA_ASSET_BUCKET: assets, DRAMA_CONTENT_BUCKET: conflict }, id))
+    .toMatchObject({ status: "failed", video_status: "verified", error: { code: "ETAG_CONFLICT" } });
+  expect(await assets.head(base)).not.toBeNull();
+  expect((await read()).image.square[0].is_remove).toBeUndefined();
+
+  const interruptedCleanup = new Proxy(assets, {
+    get(bucket, property) {
+      if (property === "delete") {
+        return async () => { throw new Error("R2 deletion interrupted"); };
+      }
+      const value = Reflect.get(bucket, property);
+      return typeof value === "function" ? value.bind(bucket) : value;
+    },
+  });
+  expect(await verifyDramaWebp({ ...env, DB: env.DB, DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: interruptedCleanup }, id))
+    .toMatchObject({ status: "failed", is_created_webp_open_graph: false, error: { code: "CLEAN_IMAGES_FAILED" } });
+  expect(await (await data.get("drama/overview.json"))!.json()).toMatchObject({
+    years: [{ active_trailers: [expect.objectContaining({ drama_trailer_id: id })] }],
+  });
+  expect((await read()).image.square[0].is_remove).toBe(true);
+  expect(await assets.head(base)).not.toBeNull();
+
   const [first, second] = await Promise.all([start(), start()]);
   const results = [...first.results, ...second.results];
   expect(results.filter(({ status }) => status === "completed")).toEqual([
-    expect.objectContaining({ existing: 37, missing: 0, failed: 0, is_created_webp_open_graph: true }),
+    expect.objectContaining({
+      existing: 37, missing: 0, failed: 0, video_status: "verified",
+      removed_base_pngs: 1, is_created_webp_open_graph: true,
+    }),
   ]);
-  for (const { variants } of dramaImageEntries(await read())) {
+  expect(await assets.head(base)).toBeNull();
+  expect(await assets.head(video)).not.toBeNull();
+  for (const { image, variants } of dramaImageEntries(await read())) {
+    expect(image.is_remove).toBe(true);
     expect(variants.every(({ variant }) => variant.is_generated)).toBe(true);
   }
   expect(await (await api(byId(id))).json()).toMatchObject({
@@ -104,20 +153,23 @@ it("cleans only verified base PNGs, including Classroom's legacy key, and preser
   expect((await createContentParent(id)).status).toBe(201);
   expect((await api("/v1/drama/contents/th", jsonBody(contentPayload(id)))).status).toBe(201);
   expect(await cleanup()).toBeUndefined();
-  const entries = [...dramaImageEntries(await read())];
+  const manifest = await read();
+  const entries = [...dramaImageEntries(manifest)];
   const video = key(buildDramaMedia(id, directory).video.vdo.short[0].src);
   await assets.put(video, "intro video", { httpMetadata: { contentType: "video/mp4" } });
   await assets.put(legacy, "legacy base PNG");
   for (const { image, variants } of entries) {
     if (image !== entries[0].image) await assets.put(key(image.src), "base PNG");
     for (const { name, variant } of variants) {
+      variant.is_generated = true;
       await assets.put(key(variant.src), "variant", {
         httpMetadata: { contentType: name === "open_graph" ? "image/png" : "image/webp" },
       });
     }
   }
-  await env.DB.prepare("UPDATE drama_trailers SET is_base_png = 1 WHERE drama_trailer_id = ?").bind(id).run();
-  expect(await verifyDramaWebp(env, id)).toMatchObject({ status: "completed", existing: 37 });
+  await data.put(imageKey, JSON.stringify(manifest));
+  await env.DB.prepare("UPDATE drama_trailers SET is_base_png = 1, is_created_webp_open_graph = 1 WHERE drama_trailer_id = ?")
+    .bind(id).run();
 
   const openGraph = key(entries[1].variants.find(({ name }) => name === "open_graph")!.variant.src);
   await assets.delete(openGraph);
