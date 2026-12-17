@@ -98,12 +98,14 @@ export const dramaContentPatch = fields.partial()
   .describe("Supplied arrays replace stored arrays. Combined hashtag rules apply to the merged record.");
 
 const count = z.number().int().nonnegative();
+// Describe the string before making it nullable so Zod emits single-type anyOf branches for MCP clients.
+const assetEtag = z.string().describe("R2 ETag for the asset, when available.").nullable();
 export const dramaStoryTextResult = z.strictObject({
   status: z.enum(["generated", "not_modified", "pending", "failed", "migration_required"]),
-  object_key: z.string().nullable(),
+  object_key: z.string().describe("R2 object key for story.txt, when available.").nullable(),
   missing: z.array(z.enum(["th", "trailer"])),
   error: z.strictObject({ code: z.literal("DRAMA_STORY_TEXT_SYNC_FAILED"), message: z.string() }).nullable(),
-  etag: z.string().nullable(),
+  etag: z.string().describe("R2 ETag for story.txt, when available.").nullable(),
   size_bytes: count.nullable(),
 });
 export type DramaStoryTextResult = z.infer<typeof dramaStoryTextResult>;
@@ -111,13 +113,13 @@ export type DramaStoryTextResult = z.infer<typeof dramaStoryTextResult>;
 const assetWriteResult = z.strictObject({
   status: z.enum(["generated", "not_modified", "failed"]),
   object_key: z.string(),
-  etag: z.string().nullable(),
+  etag: assetEtag,
   size_bytes: count.nullable(),
   error: z.strictObject({ code: z.literal("DRAMA_MEDIA_SYNC_FAILED"), message: z.string() }).nullable(),
 });
 export type DramaAssetWriteResult = z.infer<typeof assetWriteResult>;
 const assetAvailability = z.strictObject({
-  object_key: z.string(), exists: z.boolean(), etag: z.string().nullable(),
+  object_key: z.string(), exists: z.boolean(), etag: assetEtag,
   size_bytes: count.nullable(), uploaded_at: z.iso.datetime().nullable(),
 });
 
