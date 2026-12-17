@@ -4,6 +4,7 @@ export interface AppEnv {
   DB: D1Database;
   DRAMA_CONTENT_BUCKET?: R2Bucket;
   DRAMA_ASSET_BUCKET?: R2Bucket;
+  BUILD_WEBP?: Fetcher;
   DRAMA_WRITES: DurableObjectNamespace<DramaWrites>;
   API_TOKEN: string;
   MCP_PUBLIC_ORIGIN?: string;

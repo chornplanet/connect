@@ -10,7 +10,7 @@ it("generates the square, desktop, ten verticals, and intro manifest from a trai
 
   function item(folder: string, file: string, alt: string, ratio: string, heights: number[], desktopWidth: number) {
     const variant = (kind: string, width: number, height: number, quality: number, extension = "webp") => ({
-      src: `${root}/${folder}/${kind}/${file}.${extension}`, alt, width, height, quality, regenerate: false,
+      src: `${root}/${folder}/${kind}/${file}.${extension}`, alt, width, height, quality,
     });
     return {
       src: `${root}/${folder}/${file}.png`, alt, ratio, category: "default",

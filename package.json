@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "node scripts/wrangler-r2.mjs dev",
     "build": "node scripts/wrangler-r2.mjs build && wrangler deploy --config wrangler.data-gateway.jsonc --dry-run --outdir dist/data-gateway",
+    "build:webp": "node scripts/wrangler-r2.mjs build-webp",
     "deploy": "node scripts/wrangler-r2.mjs deploy",
+    "deploy:webp": "node scripts/wrangler-r2.mjs deploy-webp",
     "check": "tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

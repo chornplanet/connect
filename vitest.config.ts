@@ -13,6 +13,13 @@ export default defineConfig({
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
           r2Buckets: ["DRAMA_CONTENT_BUCKET", "DRAMA_ASSET_BUCKET"],
+          serviceBindings: { BUILD_WEBP: "webp-test-builder" },
+          workers: [{
+            name: "webp-test-builder",
+            modules: true,
+            scriptPath: path.join(root, "tests/fixtures/webp-test-builder.mjs"),
+            r2Buckets: ["DRAMA_CONTENT_BUCKET", "DRAMA_ASSET_BUCKET"],
+          }],
           bindings: {
             API_TOKEN: "test-token",
             MCP_DIAGNOSTICS: "off",

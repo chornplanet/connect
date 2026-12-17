@@ -93,6 +93,8 @@ export const dramaTrailerRecord = z.strictObject({
     is_cdn_data: z.boolean().describe("Read-only readiness for both language documents and all three derived objects."),
     is_asset_image: z.boolean().describe("Read-only readiness for all manifest image sources."),
     is_asset_video: z.boolean().describe("Read-only readiness for all manifest video sources."),
+    is_base_png: z.boolean().describe("Read-only indication that the base PNGs are ready for image generation."),
+    is_created_webp_open_graph: z.boolean().describe("Read-only indication that all WebP and Open Graph variants were verified."),
     is_youtube: z.boolean(),
     is_tiktok: z.boolean(),
     is_web: z.boolean(),

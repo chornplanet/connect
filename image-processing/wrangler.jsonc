@@ -1,0 +1,16 @@
+{
+  "name": "connect-build-webp",
+  "main": "build_webp.py",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["python_workers"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "limits": { "cpu_ms": 300000 },
+  "observability": {
+    "enabled": true,
+    "logs": { "invocation_logs": false },
+    "traces": { "enabled": true }
+  },
+  // scripts/wrangler-r2.mjs binds the same buckets as Connect.
+  "r2_buckets": []
+}
