@@ -1180,6 +1180,66 @@ that only finds existing JSON does not regenerate `story.txt`. The parent
 site's legacy reader and published files remain in place until a separately
 verified site cutover.
 
+## Drama image generation
+
+`POST /v1/build_webp/start` uses the usual Connect Bearer token, takes no
+request body, and waits for all eligible active trailers. Eligibility requires
+`is_base_png = true` and `is_created_webp_open_graph = false`. These fields are
+read-only in trailer responses. Migration `0016` defaults both to false and
+backfills the reviewed IDs 1–6 and 1–4, respectively. An operator marks the
+base PNGs ready after verifying their upload.
+
+Connect reads the trailer's R2 `image.json` and calls the private
+`connect-build-webp` Python Worker through `BUILD_WEBP`. Pillow fits the
+image inside the manifest dimensions, preserving aspect ratio, and saves
+WebP or Open Graph PNG to the exact asset keys in the manifest. Existing
+non-empty files with the expected media type are reused. An empty or
+incorrectly typed object fails verification and is left for operator review.
+Connect records `is_generated: true` on verified variants and sets the
+completion flag only after the updated manifest is verified. Keep the client
+connected for the synchronous run. Review `data.failed` and each result
+even when the request returns `200`; retrying reuses files from partial runs.
+Use the existing asset-readiness endpoint for the separate image/video
+publication checks.
+
+For local development, install `uv`. `pnpm dev` prepares the Python Worker
+and starts both Workers in one Wrangler session against the same local R2
+buckets. Use `pnpm build` for the Connect and data-gateway dry runs,
+`pnpm build:webp` for the Python Worker dry run, and
+`uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py`
+for the encoder tests.
+
+### Initial production cutover
+
+1. After explicit approval, verify the six IDs and slugs in `0016`, confirm
+   the pending D1 migration, and take a private D1 snapshot and recovery
+   bookmark. Pause Drama content writes and uploads to the affected asset
+   keys during the cutover.
+2. Set `CLOUDFLARE_ACCOUNT_ID`, `R2_DATA_BUCKET`, and `R2_ASSET_BUCKET` for
+   the verified target. Use R2 S3 credentials scoped to those buckets through
+   the standard AWS credential chain. Run
+   `uv run scripts/normalize-drama-media.py --dry-run`, then, in the
+   approved window, `uv run scripts/normalize-drama-media.py --apply --backup-dir <new-private-directory>`.
+   Choose a backup directory outside any Git checkout. The script backs up
+   the six image and six video manifests and the Classroom square PNG,
+   verifies existing output objects, conditionally
+   removes `regenerate` from the image manifests, and sets `is_generated`
+   for verified targets. It confirms the video manifests have no
+   `regenerate` and leaves them untouched. It creates and verifies Classroom's
+   `square/s.default.png` before deleting `square/s.square.png`.
+3. Apply `pnpm db:migrate:remote` and check the resulting flags. From
+   verified `main`, deploy `pnpm deploy:webp` first and `pnpm deploy` second.
+   Verify health and authenticated reads before resuming content writes.
+4. Call `POST /v1/build_webp/start` and verify trailers 5 and 6 each have
+   37 marked and decodable variants, with the expected format, fitted
+   dimensions and content types. Verify their D1 completion flags, a repeat
+   call with no eligible trailers, sample public asset responses, and
+   image readiness through the existing trailer endpoint.
+
+If reverting to a Connect release that still requires `regenerate`, pause
+writes and restore the backed-up image manifests before resuming service.
+The migration adds columns and does not require dropping them for a rollback.
+
 ## Drama Pages
 
 `/v1/drama` manages localized landing-page documents. Apply migrations `0012`

@@ -381,13 +381,15 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_youtube, is_tiktok, is_web]
+            - required: [id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph, is_youtube, is_tiktok, is_web]
           properties:
             <<: *dramaTrailerFields
             id: { type: integer, minimum: 1, readOnly: true }
             is_cdn_data: { type: boolean, readOnly: true, description: "Connect has verified both active languages and three derived R2 objects. Does not indicate actual media availability." }
             is_asset_image: { type: boolean, readOnly: true, description: All image manifest sources were verified in the asset bucket. }
             is_asset_video: { type: boolean, readOnly: true, description: All video manifest sources were verified in the asset bucket. }
+            is_base_png: { type: boolean, readOnly: true, description: Base PNGs are marked ready for variant generation. }
+            is_created_webp_open_graph: { type: boolean, readOnly: true, description: All WebP and Open Graph variants were verified. }
             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
             data_path:
               type: object
@@ -1862,6 +1864,54 @@ paths:
       summary: Restore a deleted song for an active artist
       parameters: *songVersionParameters
       responses: *songMutationResponses
+  /v1/build_webp/start:
+    post:
+      tags: [Drama Trailers]
+      summary: Build missing Drama WebP and Open Graph variants
+      description: >
+        Synchronously processes all active trailers with base PNGs marked ready and generation incomplete.
+        Successfully verified variants are marked in image.json. Retry to resume partial runs.
+      responses:
+        "200":
+          description: Batch summary, including individual trailer failures. A concurrent batch can finish a trailer first, reported as skipped.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [eligible, completed, failed, results]
+                    properties:
+                      eligible: { type: integer, minimum: 0 }
+                      completed: { type: integer, minimum: 0 }
+                      failed: { type: integer, minimum: 0 }
+                      results:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [drama_trailer_id, status, generated, existing, failed, is_created_webp_open_graph]
+                          properties:
+                            drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                            status: { type: string, enum: [completed, failed, skipped] }
+                            generated: { type: integer, minimum: 0 }
+                            existing: { type: integer, minimum: 0 }
+                            failed: { type: integer, minimum: 0 }
+                            is_created_webp_open_graph: { type: boolean }
+                            error:
+                              type: object
+                              additionalProperties: false
+                              required: [code, message]
+                              properties:
+                                code: { type: string }
+                                message: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/drama/trailers: &dramaCollection
     get:
       tags: [Drama Trailers]

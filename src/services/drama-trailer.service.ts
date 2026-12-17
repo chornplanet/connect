@@ -15,7 +15,7 @@ export type DramaTrailerDataPath = { th: string; en: string; story: string; imag
 type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath };
 type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack" | "data_path";
 type Flag = "is_youtube" | "is_tiktok" | "is_web";
-type Readiness = "is_cdn_data" | "is_asset_image" | "is_asset_video";
+type Readiness = "is_cdn_data" | "is_asset_image" | "is_asset_video" | "is_base_png" | "is_created_webp_open_graph";
 type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<Flag | Readiness, number> & {
   version: number;
   created_at: string;
@@ -26,7 +26,8 @@ type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<
 const selected = `t.id, t.drama_trailer_id, t.title_th, t.title_en, t.year, t.month, t.original_news_source,
   t.category, t.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
   t.soundtrack, t.status, t.is_youtube, t.is_tiktok, t.is_web, t.is_cdn_data,
-   t.is_asset_image, t.is_asset_video, t.version, t.created_at, t.updated_at, t.deleted_at,
+  t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_created_webp_open_graph,
+  t.version, t.created_at, t.updated_at, t.deleted_at,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
    WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role, t.data_path`;
 
@@ -48,6 +49,8 @@ function fromRow(row: Row) {
       is_cdn_data: Boolean(row.is_cdn_data),
       is_asset_image: Boolean(row.is_asset_image),
       is_asset_video: Boolean(row.is_asset_video),
+      is_base_png: Boolean(row.is_base_png),
+      is_created_webp_open_graph: Boolean(row.is_created_webp_open_graph),
     },
     meta: { version, created_at, updated_at, deleted_at },
   };
@@ -191,7 +194,8 @@ export async function changeDramaTrailer(
   if (operation !== "restore" && meta.deleted_at !== null) throw notFound();
 
   const { id: _id, data_path: _dataPath, is_cdn_data: _cdnData,
-    is_asset_image: _imageReady, is_asset_video: _videoReady, ...current } = previous;
+    is_asset_image: _imageReady, is_asset_video: _videoReady,
+    is_base_png: _basePng, is_created_webp_open_graph: _webpReady, ...current } = previous;
   const merged = dramaTrailerInput.safeParse(operation === "update" ? { ...current, ...change.patch } : current);
   if (!merged.success) {
     throw new ApiError(400, "VALIDATION_ERROR", "Trailer validation failed.", zodErrorDetails(merged.error));
@@ -215,7 +219,8 @@ export async function changeDramaTrailer(
   if (operation === "update") {
     const stored = columns(next);
     const assignments = Object.keys(stored).map((field) => `${field} = ?`).join(", ");
-    const readiness = next.year === current.year ? "" : ", is_asset_image = 0, is_asset_video = 0";
+    const readiness = next.year === current.year ? "" :
+      ", is_asset_image = 0, is_asset_video = 0, is_base_png = 0, is_created_webp_open_graph = 0";
     statements.push(db.prepare(`UPDATE drama_trailers SET ${assignments}${readiness}, updated_at = ?, version = version + 1
       WHERE ${activeGuard}`).bind(...Object.values(stored), now, id, expectedVersion));
   } else {

@@ -1,4 +1,4 @@
-import { dramaImageManifest, dramaVideoManifest } from "../lib/drama-media";
+import { dramaAssetKey, dramaVideoManifest, readDramaImageManifest } from "../lib/drama-media";
 import { ApiError } from "../lib/errors";
 import { MAX_BODY_BYTES } from "../lib/http";
 import type { AppEnv } from "../types/env";
@@ -23,30 +23,29 @@ async function verify(data: R2Bucket, assets: R2Bucket, path: string, id: string
     return { status: "manifest_invalid", missing: [] };
   }
 
-  const text = await object.text();
   let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return { status: "manifest_invalid", missing: [] };
+  if (kind === "image") {
+    raw = (await readDramaImageManifest(object, id))?.manifest;
+  } else {
+    try {
+      const result = dramaVideoManifest.safeParse(await object.json());
+      if (result.success && result.data.drama_trailer_id === id) raw = result.data;
+    } catch {
+      return { status: "manifest_invalid", missing: [] };
+    }
   }
-  const schema = kind === "image" ? dramaImageManifest : dramaVideoManifest;
-  const result = schema.safeParse(raw);
-  if (!result.success || result.data.drama_trailer_id !== id) return { status: "manifest_invalid", missing: [] };
-
-  const paths = [...new Set(sources(result.data))];
-  const prefix = `/assets/${directory}/`;
-  const validSuffix = /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/;
-  if (!paths.length || paths.some((src) => !src.startsWith(prefix) || !validSuffix.test(src.slice(prefix.length)))) {
+  const paths = [...new Set(sources(raw))];
+  const keys = paths.map((src) => dramaAssetKey(src, directory));
+  if (!keys.length || keys.some((key) => key === null)) {
     return { status: "manifest_invalid", missing: [] };
   }
 
   const missing: string[] = [];
   for (let offset = 0; offset < paths.length; offset += 5) {
-    const batch = paths.slice(offset, offset + 5);
-    const objects = await Promise.all(batch.map((src) => assets.head(src.slice("/assets/".length))));
+    const batch = keys.slice(offset, offset + 5);
+    const objects = await Promise.all(batch.map((key) => assets.head(key!)));
     for (const [index, asset] of objects.entries()) {
-      if (!asset || asset.size === 0 || asset.customMetadata?.deleted_at) missing.push(batch[index]);
+      if (!asset || asset.size === 0 || asset.customMetadata?.deleted_at) missing.push(paths[offset + index]);
     }
   }
   return { status: missing.length ? "assets_missing" : "ready", missing };

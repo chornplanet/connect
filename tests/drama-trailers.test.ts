@@ -41,6 +41,8 @@ describe("Drama Trailers", () => {
       is_cdn_data: false,
       is_asset_image: false,
       is_asset_video: false,
+      is_base_png: false,
+      is_created_webp_open_graph: false,
       data_path: {
         th: "/drama/life-story-2569/after-the-rain/th.json",
         en: "/drama/life-story-2569/after-the-rain/en.json",

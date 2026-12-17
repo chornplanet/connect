@@ -11,3 +11,7 @@ coverage/
 node_modules/
 *.sqlite
 *.sqlite3
+image-processing/.venv/
+image-processing/.venv-workers/
+image-processing/python_modules/
+__pycache__/

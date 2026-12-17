@@ -1,0 +1,8 @@
+[project]
+name = "connect-build-webp"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = ["pillow==12.2.0"]
+
+[dependency-groups]
+dev = ["workers-py==1.17.10", "workers-runtime-sdk==1.9.7"]

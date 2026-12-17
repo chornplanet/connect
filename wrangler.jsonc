@@ -34,6 +34,7 @@
   "migrations": [{ "tag": "drama-writes-v1", "new_sqlite_classes": ["DramaWrites"] }],
   // The wrapper binds existing buckets from R2_DATA_BUCKET and R2_ASSET_BUCKET.
   "r2_buckets": [],
+  "services": [{ "binding": "BUILD_WEBP", "service": "connect-build-webp" }],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "c878d1710d2a474fb2127406db1f1915" }],
   "ratelimits": [
     {

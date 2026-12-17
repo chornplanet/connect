@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { MAX_BODY_BYTES } from "./http";
 
 const variantSchema = z.strictObject({
   src: z.string(), alt: z.string(), width: z.number().int().positive(), height: z.number().int().positive(),
-  quality: z.number().int().min(1).max(100), regenerate: z.literal(false),
+  quality: z.number().int().min(1).max(100), is_generated: z.literal(true).optional(),
 });
 const imageSchema = z.strictObject({
   src: z.string(), alt: z.string(), category: z.literal("default"),
@@ -25,13 +26,73 @@ export const dramaVideoManifest = z.strictObject({
   }),
 });
 
+export const imageVariantNames = ["mobile", "thumbnail", "desktop", "open_graph"] as const;
+export type DramaImageManifest = z.infer<typeof dramaImageManifest>;
+
+export function* dramaImageEntries(manifest: DramaImageManifest) {
+  for (const group of ["square", "desktop", "verticals"] as const) {
+    for (const [index, image] of manifest.image[group].entries()) {
+      const variants = imageVariantNames.flatMap<{ name: typeof imageVariantNames[number]; variant: z.infer<typeof variantSchema> }>(
+        (name) => {
+          if (name === "open_graph") return "open_graph" in image ? [{ name, variant: image.open_graph }] : [];
+          return [{ name, variant: image[name] }];
+        },
+      );
+      yield { group, index, image, variants };
+    }
+  }
+}
+
+export function dramaAssetKey(src: string, directory: string) {
+  const prefix = `/assets/${directory}/`;
+  const suffix = src.slice(prefix.length);
+  const validSuffix = /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+$/;
+  return src.startsWith(prefix) && validSuffix.test(suffix) ? src.slice("/assets/".length) : null;
+}
+
+export async function readDramaImageManifest(object: R2ObjectBody, id: string) {
+  if (object.size > MAX_BODY_BYTES || object.customMetadata?.deleted_at) {
+    await object.body.cancel();
+    return null;
+  }
+  const text = await object.text();
+  let raw: unknown;
+  try {
+    // Read legacy manifests during cutover; canonical writers never emit this field.
+    raw = JSON.parse(text, (key, value) => key === "regenerate" && value === false ? undefined : value);
+  } catch {
+    return null;
+  }
+  const manifest = dramaImageManifest.safeParse(raw);
+  return manifest.success && manifest.data.drama_trailer_id === id ? { manifest: manifest.data, text } : null;
+}
+
+export function preserveGeneratedVariants(next: DramaImageManifest, previous?: DramaImageManifest) {
+  const verified = new Map<string, string>();
+  if (previous) {
+    for (const { image, variants } of dramaImageEntries(previous)) {
+      for (const { variant } of variants) {
+        if (variant.is_generated) verified.set(variant.src, image.src);
+      }
+    }
+  }
+  let complete = true;
+  for (const { image, variants } of dramaImageEntries(next)) {
+    for (const { variant } of variants) {
+      if (verified.get(variant.src) === image.src) variant.is_generated = true;
+      else complete = false;
+    }
+  }
+  return complete;
+}
+
 export function buildDramaMedia(id: string, directory: string) {
   const root = `/assets/${directory}`;
   const name = id[0].toUpperCase() + id.slice(1);
   function image(folder: string, file: string, alt: string) {
     const base = `${root}/${folder}`;
     const variant = (size: string, width: number, height: number, quality: number, extension = "webp") => ({
-      src: `${base}/${size}/${file}.${extension}`, alt, width, height, quality, regenerate: false as const,
+      src: `${base}/${size}/${file}.${extension}`, alt, width, height, quality,
     });
     return { src: `${base}/${file}.png`, alt, variant };
   }
