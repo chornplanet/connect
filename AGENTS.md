@@ -37,7 +37,7 @@ without duplicating handlers.
   `/wondergate` aggregate endpoint, wildcard route, legacy alias, redirect, or
   catch-all MCP route. Register each endpoint explicitly.
 - Target catalogs and tool ceilings, including `get_connect_capabilities`:
-  People 10, Music 10, Drama 19, Drama Trailers 10, and Drama Contents 10.
+  People 10, Music 11, Drama 24, Drama Trailers 10, and Drama Contents 10.
   Every endpoint may expose at most 28 registered tools, including capability
   discovery.
 - Each endpoint has a distinct MCP server identity:

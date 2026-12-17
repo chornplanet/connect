@@ -104,9 +104,9 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
       } : {}),
       ...(trailers ? {
         DUPLICATE_DRAMA_TRAILER_ID: "Read the existing record, including deleted records. Do not create a duplicate.",
-        INVALID_DRAMA_CAST: "Check each person with get_person. Use only active Drama People IDs.",
+        INVALID_DRAMA_CAST: "Check each person with get_person on a People connector if unavailable here. Use only active Drama People IDs.",
         INVALID_LEAD_CHARACTER_ROLE: "Provide nonblank Thai and English story roles for the first cast member.",
-        INVALID_SONG: "Look up the catalog song and confirm it is active.",
+        INVALID_SONG: "Verify the song with get_song on a Music connector if unavailable here. Use only an active song.",
         DRAMA_TRAILER_NOT_DELETED: "Read the active trailer rather than retrying restore.",
       } : {}),
     },
