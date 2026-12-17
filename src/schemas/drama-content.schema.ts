@@ -24,7 +24,10 @@ const embeddedMusicBlock = new RegExp(`(?:^|\\n)[ \\t]*${musicBlock}`, "u");
 const title = prose(300).regex(/^[^\r\n\u0085\u2028\u2029#\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]+$/u,
   "Use a single title line without emoji or hashtags")
   .refine((text) => text === text.trim() && !/Chorn Planet Drama$/iu.test(text), "Omit surrounding whitespace and the brand suffix");
-const musicTemplate = z.string().max(2000).regex(musicTemplatePattern, "Expected the Thai title, English title, blank line, and soundtrack credit")
+const musicTemplate = z.string().max(2000)
+  .describe("Four LF-separated lines: 🎬 and the Thai title, the English title, a blank line, and 🎵 song name — artist. No final newline.")
+  // Some MCP clients cannot evaluate the strict end-of-string lookahead in JSON Schema.
+  .refine((text) => musicTemplatePattern.test(text), "Expected the Thai title, English title, blank line, and soundtrack credit")
   .refine((text) => text.split("\n").every((line) => line === line.trim()), "Omit surrounding whitespace on template lines")
   .refine((text) => {
     const [th, en] = text.split("\n");
