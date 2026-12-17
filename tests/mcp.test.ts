@@ -51,12 +51,13 @@ async function authorizeUrl(clientId: string, scope: string, redirect = redirect
   })}`;
 }
 
-function exchange(clientId: string, code: string, codeVerifier = verifier, target = resource, redirect = redirectUri) {
+function exchange(clientId: string, code: string, codeVerifier = verifier, target = resource, headers?: HeadersInit) {
   return route("/oauth/token", {
     method: "POST",
+    headers,
     body: new URLSearchParams({
       grant_type: "authorization_code", client_id: clientId, code, resource: target,
-      redirect_uri: redirect, code_verifier: codeVerifier,
+      redirect_uri: redirectUri, code_verifier: codeVerifier,
     }),
   });
 }
@@ -66,7 +67,10 @@ async function issueToken(scopes: string[], userId: string, target = resource) {
   const { clientId } = await oauth.createClient({ redirectUris: [redirectUri], tokenEndpointAuthMethod: "none" });
   const request = await oauth.parseAuthRequest(new Request(origin + await authorizeUrl(clientId, scopes.join(" "), redirectUri, target)));
   const { redirectTo } = await oauth.completeAuthorization({ request, userId, scope: scopes, metadata: {}, props: {} });
-  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!, verifier, target);
+  // Fixture grants have a separate rate-limit bucket from the OAuth flow tests.
+  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!, verifier, target, {
+    "CF-Connecting-IP": "192.0.2.1",
+  });
   expect(response.status).toBe(200);
   const { access_token, refresh_token } = await response.json<{ access_token: string; refresh_token: string }>();
   return { headers: { Authorization: `Bearer ${access_token}` }, refresh_token, clientId, accessToken: access_token };
