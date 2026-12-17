@@ -7,6 +7,7 @@ const variantSchema = z.strictObject({
 });
 const imageSchema = z.strictObject({
   src: z.string(), alt: z.string(), category: z.literal("default"),
+  is_remove: z.literal(true).optional(),
   mobile: variantSchema, thumbnail: variantSchema, desktop: variantSchema,
 });
 export const dramaImageManifest = z.strictObject({
@@ -69,8 +70,10 @@ export async function readDramaImageManifest(object: R2ObjectBody, id: string) {
 
 export function preserveGeneratedVariants(next: DramaImageManifest, previous?: DramaImageManifest) {
   const verified = new Map<string, string>();
+  const removed = new Set<string>();
   if (previous) {
     for (const { image, variants } of dramaImageEntries(previous)) {
+      if (image.is_remove) removed.add(image.src);
       for (const { variant } of variants) {
         if (variant.is_generated) verified.set(variant.src, image.src);
       }
@@ -78,6 +81,7 @@ export function preserveGeneratedVariants(next: DramaImageManifest, previous?: D
   }
   let complete = true;
   for (const { image, variants } of dramaImageEntries(next)) {
+    if (removed.has(image.src)) image.is_remove = true;
     for (const { variant } of variants) {
       if (verified.get(variant.src) === image.src) variant.is_generated = true;
       else complete = false;

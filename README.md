@@ -1208,16 +1208,29 @@ to Drive. It preserves existing local output files and does not upload to R2.
 For manual R2 inspection, use `wrangler r2 object get --remote --pipe` so
 Wrangler does not create a directory tree in the checkout.
 Manually upload the generated files beneath `drama/` using the same R2 keys
-and `image/webp` or `image/png` content types. For Classroom, the manifest
-expects the base PNG at `square/s.default.png`; upload the existing local
-square PNG at that key when preparing its complete asset set.
+and `image/webp` or `image/png` content types.
 
 After uploading, call `POST /v1/build_webp/start` with the Connect Bearer token
 and no request body. Connect checks the uploaded objects, records
 `is_generated: true` in R2 `image.json`, and sets the D1 completion flag once
 every variant is verified. Review `pending_upload` and `failed` in the `200`
-response. Use the existing asset-readiness endpoint for the separate
-image/video publication checks.
+response.
+
+Call `POST /v1/build_webp/clean_images` with the same Bearer token and no body.
+For active trailers with verified variants, Connect rechecks the R2 variants,
+records `is_remove: true` on the base records in `R2_DATA_BUCKET`'s `image.json`,
+and deletes the base PNGs from `R2_ASSET_BUCKET`. This includes Classroom's
+legacy `square/s.square.png`. Review `failed` in the response and retry any
+unfinished cleanup. Image readiness ignores a base PNG marked `is_remove`;
+use the asset-readiness endpoint to refresh the separate image/video checks.
+
+From WSL, run `pnpm clean:webp --dry-run` to preview G: Drive cleanup, then
+`pnpm clean:webp --apply` to remove the files. The command selects active D1
+trailers with `is_created_webp_open_graph = true`, cleans their WebP, Open Graph
+PNG, and MP4 files under `drama/life-story-<year>/<slug>`, and prunes empty
+subdirectories and trailer directories. It keeps base PNGs and leaves `ep2/`
+alone. Run it after the required media are in R2 and keep the local base PNGs
+for future builds.
 
 Use `pnpm build` for the Connect and data-gateway dry runs and
 `uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py`

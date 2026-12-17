@@ -12,7 +12,7 @@ import {
 import { changeDramaPage } from "./drama-page.service";
 import { changeDramaTrailer, getDramaTrailer } from "./drama-trailer.service";
 import { refreshDramaAssets } from "./drama-asset.service";
-import { verifyDramaWebp } from "./drama-webp.service";
+import { cleanDramaBaseImages, verifyDramaWebp } from "./drama-webp.service";
 
 type TrailerChange = Parameters<typeof changeDramaTrailer>[3];
 type WriteResult<T> = { ok: true; data: T } |
@@ -52,6 +52,10 @@ export class DramaWrites extends DurableObject<AppEnv> {
 
   verifyWebp(id: string) {
     return this.run(() => verifyDramaWebp(this.env, id));
+  }
+
+  cleanBaseImages(id: string) {
+    return this.run(() => cleanDramaBaseImages(this.env, id));
   }
 
   createPageContent(identity: DramaPageIdentity, document: DramaPageDocument) {

@@ -1,4 +1,4 @@
-import { dramaAssetKey, dramaVideoManifest, readDramaImageManifest } from "../lib/drama-media";
+import { dramaAssetKey, dramaImageEntries, dramaVideoManifest, readDramaImageManifest } from "../lib/drama-media";
 import { ApiError } from "../lib/errors";
 import { MAX_BODY_BYTES } from "../lib/http";
 import type { AppEnv } from "../types/env";
@@ -6,12 +6,6 @@ import { getDramaTrailer } from "./drama-trailer.service";
 
 type Kind = "image" | "video";
 type Check = { status: "ready" | "manifest_missing" | "manifest_invalid" | "assets_missing"; missing: string[] };
-
-function sources(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(sources);
-  if (value === null || typeof value !== "object") return [];
-  return Object.entries(value).flatMap(([key, entry]) => key === "src" && typeof entry === "string" ? [entry] : sources(entry));
-}
 
 async function verify(data: R2Bucket, assets: R2Bucket, path: string, id: string, kind: Kind): Promise<Check> {
   const key = path.slice(1);
@@ -23,18 +17,24 @@ async function verify(data: R2Bucket, assets: R2Bucket, path: string, id: string
     return { status: "manifest_invalid", missing: [] };
   }
 
-  let raw: unknown;
+  let sources: string[] = [];
   if (kind === "image") {
-    raw = (await readDramaImageManifest(object, id))?.manifest;
+    const stored = await readDramaImageManifest(object, id);
+    if (stored) {
+      for (const { image, variants } of dramaImageEntries(stored.manifest)) {
+        if (!image.is_remove) sources.push(image.src);
+        sources.push(...variants.map(({ variant }) => variant.src));
+      }
+    }
   } else {
     try {
       const result = dramaVideoManifest.safeParse(await object.json());
-      if (result.success && result.data.drama_trailer_id === id) raw = result.data;
+      if (result.success && result.data.drama_trailer_id === id) sources = result.data.vdo.short.map(({ src }) => src);
     } catch {
       return { status: "manifest_invalid", missing: [] };
     }
   }
-  const paths = [...new Set(sources(raw))];
+  const paths = [...new Set(sources)];
   const keys = paths.map((src) => dramaAssetKey(src, directory));
   if (!keys.length || keys.some((key) => key === null)) {
     return { status: "manifest_invalid", missing: [] };
