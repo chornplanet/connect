@@ -10,6 +10,11 @@ import {
 import {
   checkDuplicateDramaContent, getBilingualDramaContent, getDramaContent, getDramaContentStatistics, listDramaContents,
 } from "../services/drama-content.service";
+import {
+  dramaPageDocumentRecord, dramaPageId, dramaPageIdentity, dramaPageList, dramaPageListResult, dramaPageRecord,
+} from "../schemas/drama-page.schema";
+import { getDramaPageContent } from "../services/drama-page-content.service";
+import { getDramaPage, listDramaPages } from "../services/drama-page.service";
 import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import type { AppEnv } from "../types/env";
 import {
@@ -50,7 +55,7 @@ import {
 } from "../services/drama-trailer.service";
 import { READ_SCOPE, WRITE_SCOPE, publicOrigin } from "./auth";
 import {
-  capabilityGuide, capabilityInput, connectInstructions, MCP_SERVER_VERSION, productIdentity,
+  capabilityGuide, capabilityInput, connectInstructions, dramaPageContract, MCP_SERVER_VERSION, productIdentity,
 } from "./capabilities";
 import { logMcpDiagnostic } from "./diagnostics";
 import {
@@ -138,6 +143,7 @@ const GROUP_DOMAIN: Record<McpToolGroup, ToolDomain> = {
   songs: "songs",
   drama_trailers: "drama",
   drama_contents: "drama",
+  drama_pages: "drama",
 };
 
 type CanonicalTool = {
@@ -181,6 +187,7 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
   const song = defineFor("songs");
   const dramaTrailer = defineFor("drama_trailers");
   const dramaContent = defineFor("drama_contents");
+  const dramaPageTool = defineFor("drama_pages");
 
   register("search_people", "Search Thai or English names. Results are paginated.", searchInput, async (query) => ({
     ...await searchPeople(db, query),
@@ -309,6 +316,18 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
       data: await unwrapDramaWrite(dramaWriter(env, identity.drama_trailer_id).changeContent(identity, etag, { operation: "restore" })),
     }), true, dramaContentResult);
 
+  dramaPageTool("list_drama_pages", "List Drama landing pages and annual page registry records.",
+    dramaPageList.extend({ ...pagination, include_deleted: optionalFlag, is_cdn: optionalFlag }),
+    (query) => listDramaPages(db, query), false, dramaPageListResult);
+  dramaPageTool("get_drama_page", "Get a Drama Page registry record with its language paths and CDN readiness.",
+    dramaPageId.extend({ include_deleted: optionalFlag }),
+    async ({ drama_id, include_deleted }) => ({ data: await getDramaPage(db, drama_id, include_deleted) }),
+    false, z.strictObject({ data: dramaPageRecord }));
+  dramaPageTool("get_drama_page_document", "Read an exact Thai or English Drama Page document without language fallback.",
+    dramaPageIdentity.extend({ include_deleted: optionalFlag }),
+    async ({ include_deleted, ...identity }) => ({ data: await getDramaPageContent(env, identity, include_deleted) }),
+    false, z.strictObject({ data: dramaPageDocumentRecord }));
+
   return tools;
 }
 
@@ -401,6 +420,7 @@ export function connectMcpServer(
       const product = productIdentity[endpoint.product];
       return {
         ...capabilityGuide(scope),
+        ...(endpointTools.some(({ group }) => group === "drama_pages") && { drama_page_contract: dramaPageContract }),
         product,
         product_name: product.name,
         server: serverInfo,

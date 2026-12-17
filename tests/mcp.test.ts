@@ -6,9 +6,10 @@ import { authorizationServer } from "../src/mcp/auth";
 import { mcpEndpoints, type McpEndpoint } from "../src/mcp/domains";
 import { canonicalTools, selectEndpointTools } from "../src/mcp/tools";
 import peopleSeed from "./fixtures/people.seed.json";
-import { api, personPayload } from "./helpers";
+import { api, jsonBody, personPayload } from "./helpers";
 import { songPayload } from "./song-helpers";
 import afterTheRain from "./fixtures/after-the-rain.json";
+import dramaPageEn from "./fixtures/drama-page-the-world-of-drama.en.json";
 import { contentPayload, createContentParent } from "./drama-content-helpers";
 
 const origin = "https://api.test";
@@ -454,6 +455,7 @@ describe("People MCP", () => {
         expect(tool.outputSchema).toEqual(tools[index].outputSchema);
       }
       const drama = await discover({ domain: "drama" }, credential);
+      expect(drama).not.toHaveProperty("drama_page_contract");
       expect(drama.tools).toHaveLength(credential === dot ? 10 : 18);
       expect(drama).toMatchObject({
         api_version: "3.0.0", schema_version: "3.0.0",
@@ -1007,6 +1009,7 @@ describe("Wondergate Drama Trailers", () => {
       expect(catalog.tools.map(({ name }: { name: string }) => name)).toEqual(expected);
       expect(catalog).toHaveProperty("drama_contract");
       expect(catalog).not.toHaveProperty("drama_content_contract");
+      expect(catalog).not.toHaveProperty("drama_page_contract");
     }
     expect((await send("tools/list", {}, writer)).status).toBe(401);
     expect((await rpc("tools/list", {}, grant.headers, false, {}, "2025-11-25", "/wondergate/people")).status).toBe(401);
@@ -1075,6 +1078,7 @@ describe("Wondergate Drama Contents", () => {
       drama_content_contract: { language_fallback: false },
     });
     expect(capabilities).not.toHaveProperty("drama_contract");
+    expect(capabilities).not.toHaveProperty("drama_page_contract");
     for (const tool of listed.tools) {
       const advertised = capabilities.tools.find(({ name }: { name: string }) => name === tool.name);
       expect(advertised?.outputSchema).toEqual(tool.outputSchema);
@@ -1100,6 +1104,149 @@ describe("Wondergate Drama Contents", () => {
     const bilingual = (await responseBody(await send("tools/call", {
       name: "get_bilingual_drama_content", arguments: { drama_trailer_id },
     }, grant.headers))).result.structuredContent;
+    expect(bilingual.data.complete).toBe(true);
+    expect(bilingual).toEqual(await (await api(`/v1/drama/contents/${drama_trailer_id}`)).json());
+  });
+});
+
+describe("Integrated Wondergate Drama", () => {
+  const path = "/wondergate/drama";
+  const target = `${origin}${path}`;
+  const reads = [
+    "get_person", "get_song",
+    "get_drama_trailer", "list_drama_trailers", "search_drama_trailers",
+    "check_duplicate_drama_trailer", "get_drama_trailer_statistics",
+    "get_drama_content", "get_bilingual_drama_content", "list_drama_contents",
+    "check_duplicate_drama_content", "get_drama_content_statistics",
+    "list_drama_pages", "get_drama_page", "get_drama_page_document", "get_connect_capabilities",
+  ];
+  const writes = [
+    "create_drama_trailer", "update_drama_trailer", "delete_drama_trailer", "restore_drama_trailer",
+    "create_drama_content", "update_drama_content", "delete_drama_content", "restore_drama_content",
+  ];
+
+  it("discovers the resource-bound catalog and advertises portable schemas to each credential", async () => {
+    const metadataPath = `/.well-known/oauth-protected-resource${path}`;
+    expect(await (await route(metadataPath)).json()).toMatchObject({ resource: target, authorization_servers: [origin] });
+    const anonymous = await rpc("tools/list", {}, {}, false, {}, "2025-11-25", path);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("WWW-Authenticate")).toContain(`${origin}${metadataPath}`);
+    const writable = await issueToken(["people:read", "people:write"], "177541703", target);
+    const readonly = await issueToken(["people:read"], "1001", target);
+    const standalone = await issueToken(["people:read"], "1001", `${origin}/wondergate/drama-contents`);
+    for (const [credential, endpoint] of [
+      [writer, path], [standalone.headers, path], [writable.headers, "/wondergate/drama-contents"],
+      [writable.headers, "/wondergate/drama-trailers"], [writable.headers, "/mcp/drama"],
+    ] as const) {
+      expect((await rpc("tools/list", {}, credential, false, {}, "2025-11-25", endpoint)).status).toBe(401);
+    }
+    const legacyCapabilities = await responseBody(await rpc("tools/call", {
+      name: "get_connect_capabilities", arguments: {},
+    }, dot, false, {}, "2025-11-25", "/mcp/drama"));
+    expect(legacyCapabilities.result.structuredContent.registered_tool_count).toBe(11);
+    expect(legacyCapabilities.result.structuredContent).not.toHaveProperty("drama_page_contract");
+    const initialized = await responseBody(await rpc("initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo,
+    }, readonly.headers, false, {}, "2025-11-25", path));
+    expect(initialized.result.serverInfo).toMatchObject({ name: "chorn-planet-wondergate-drama", version: "3.0.0" });
+
+    for (const credential of [writable.headers, readonly.headers, dot]) {
+      const expected = credential === dot ? reads : [...reads, ...writes];
+      for (const modern of [false, true]) {
+        const send = async (method: string, params: object) =>
+          responseBody(await rpc(method, params, credential, modern, {}, "2025-11-25", path));
+        const { result: listed } = await send("tools/list", {});
+        expect(listed.nextCursor).toBeUndefined();
+        expect(listed.tools.map(({ name }: { name: string }) => name).sort()).toEqual([...expected].sort());
+        const capabilities = async (args: object) => (await send("tools/call", {
+          name: "get_connect_capabilities", arguments: args,
+        })).result;
+        const { structuredContent: catalog } = await capabilities({});
+        expect((await capabilities({ domain: "drama" })).structuredContent).toEqual(catalog);
+        expect((await capabilities({ domain: "songs" })).structuredContent.error.code).toBe("MCP_DOMAIN_MISMATCH");
+        expect(catalog).toMatchObject({
+          server: { name: "chorn-planet-wondergate-drama", version: "3.0.0" },
+          active_domain: "drama", active_subdomain: null, canonical_resource: target,
+          max_tool_count: 28, registered_tool_count: expected.length,
+          drama_contract: expect.any(Object), drama_content_contract: expect.any(Object),
+          drama_page_contract: { languages: ["th", "en"], language_fallback: false },
+        });
+        expect(catalog.tools.map(({ name }: { name: string }) => name))
+          .toEqual(listed.tools.map(({ name }: { name: string }) => name));
+        for (const [index, tool] of listed.tools.entries()) {
+          const { name, inputSchema, outputSchema } = tool;
+          const access = writes.includes(name) ? "write" : "read";
+          expect(catalog.tools[index]).toMatchObject({
+            name, inputSchema, access, authorized: access === "read" || credential === writable.headers,
+          });
+          expect(catalog.tools[index].outputSchema).toEqual(outputSchema);
+          expect(JSON.stringify({ inputSchema, outputSchema }), name).not.toMatch(/\(\?(?:[=!]|<[=!])|"type":\[/);
+        }
+      }
+    }
+    const denied = await rpc("tools/call", {
+      name: "delete_drama_trailer", arguments: { drama_trailer_id: "unused-trailer", version: 1 },
+    }, readonly.headers, true, {}, "2025-11-25", path);
+    expect(denied.status).toBe(403);
+  });
+
+  it("reads pages, trailers, both content languages, cast, and soundtrack from the same connector", async () => {
+    const readResult = async (name: string, args: object) => (await responseBody(await rpc("tools/call", {
+      name, arguments: args,
+    }, dot, false, {}, "2025-11-25", path))).result;
+    const read = async (name: string, args: object) => {
+      const result = await readResult(name, args);
+      expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false);
+      return result.structuredContent;
+    };
+    const drama_id = "life-story-2569";
+    const pagePath = `/v1/drama/${drama_id}`;
+    expect((await api("/v1/drama", jsonBody({ drama_id }))).status).toBe(201);
+    expect((await api(`${pagePath}/en`, jsonBody({ ...dramaPageEn, drama_id }))).status).toBe(201);
+    const page = await read("get_drama_page", { drama_id });
+    expect(page).toEqual(await (await api(pagePath)).json());
+    expect(await read("list_drama_pages", { is_cdn: false, limit: 1 }))
+      .toMatchObject({ data: [page.data], pagination: { page: 1, limit: 1 } });
+    expect(await read("get_drama_page_document", { drama_id, language: "en" }))
+      .toEqual(await (await api(`${pagePath}/en`)).json());
+    expect((await readResult("get_drama_page_document", { drama_id, language: "th" })).structuredContent.error.code)
+      .toBe("NOT_FOUND");
+
+    const invalid = await responseBody(await rpc("tools/call", {
+      name: "get_drama_page", arguments: { drama_id: `${drama_id}\n` },
+    }, dot, false, {}, "2025-11-25", path));
+    expect(invalid.result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("Expected a lowercase kebab-case ID") }],
+    });
+    expect((await api(pagePath, { method: "DELETE", headers: { "If-Match": '"1"' } })).status).toBe(200);
+    expect((await readResult("get_drama_page", { drama_id })).structuredContent.error.code).toBe("NOT_FOUND");
+    expect((await read("list_drama_pages", {})).data).toEqual([]);
+    expect((await read("list_drama_pages", { include_deleted: true })).data).toHaveLength(1);
+    expect(await read("get_drama_page_document", { drama_id, language: "en", include_deleted: true }))
+      .toEqual(await (await api(`${pagePath}/en?include_deleted=true`)).json());
+
+    const drama_trailer_id = "wondergate-integrated-parent";
+    const song = songPayload("wondergate-integrated-song", { song_name: "Wondergate Integrated Song" });
+    expect((await api("/v1/songs", jsonBody(song))).status).toBe(201);
+    const { id: _id, ...reference } = afterTheRain;
+    const people_id = peopleSeed.filter((person) => person.is_drama).slice(0, 2).map((person) => person.people_id);
+    const trailer = { ...reference, drama_trailer_id, people_id, soundtrack: { ...reference.soundtrack, song_id: song.song_id } };
+    expect((await api("/v1/drama/trailers", jsonBody(trailer))).status).toBe(201);
+    const artist = peopleSeed.find((person) => person.people_id === song.people_id)!;
+    for (const language of ["th", "en"] as const) {
+      const content = contentPayload(drama_trailer_id, language, song.song_name);
+      expect((await api("/v1/drama/contents", jsonBody({
+        ...content,
+        music_template: `🎬 ${trailer.title_th}\n${trailer.title_en}\n\n🎵 ${song.song_name} — ${artist.en_info.nickname}`,
+        tags: [...content.tags, `#${artist.en_info.nickname.replace(/\s/g, "")}`],
+      }))).status).toBe(201);
+    }
+    const record = (await read("get_drama_trailer", { drama_trailer_id })).data.drama_trailer;
+    expect(record.people_id).toEqual(people_id);
+    expect((await read("get_person", { people_id: record.people_id[0] })).data.person.is_drama).toBe(true);
+    expect((await read("get_song", { song_id: record.soundtrack.song_id })).data.song.song_id).toBe(song.song_id);
+    const bilingual = await read("get_bilingual_drama_content", { drama_trailer_id });
     expect(bilingual.data.complete).toBe(true);
     expect(bilingual).toEqual(await (await api(`/v1/drama/contents/${drama_trailer_id}`)).json());
   });
@@ -1246,7 +1393,9 @@ describe("Wondergate Phase 1 People", () => {
     expect((await rpc("tools/list", {}, writer, false, {}, "2025-11-25", path)).status).toBe(401);
   });
 
-  it("uses the dedicated GitHub OAuth application and binds refresh tokens to the endpoint", async () => {
+  it.each(["people", "drama"])("uses the dedicated GitHub OAuth application and binds refresh tokens for %s", async (catalog) => {
+    const path = `/wondergate/${catalog}`;
+    const target = `${origin}${path}`;
     const registration = await route("/oauth/register", {
       method: "POST",
       body: JSON.stringify({
@@ -1264,7 +1413,7 @@ describe("Wondergate Phase 1 People", () => {
     const html = await consent.text();
     expect(html).toContain("Authorize Chorn Planet Wondergate");
     expect(html).toContain("One Gate. Infinite Worlds.");
-    expect(html).toContain("people catalog only");
+    expect(html).toContain(`${catalog} catalog only`);
     expect(html).not.toContain("Authorize Chorn Planet Connect");
     const handle = html.match(/name="handle" value="([^"]+)"/)![1];
     const cookie = consent.headers.getSetCookie()[0].split(";")[0];
@@ -1360,7 +1509,7 @@ describe("Wondergate Phase 1 People", () => {
   });
 
   it("serves no /wondergate aggregate, wildcard, or unapproved Wondergate routes", async () => {
-    for (const path of ["/wondergate", "/wondergate/", "/wondergate/drama", "/wondergate/people/", "/wondergate/music/"]) {
+    for (const path of ["/wondergate", "/wondergate/", "/wondergate/drama/", "/wondergate/people/", "/wondergate/music/"]) {
       for (const method of ["GET", "POST"]) {
         const response = await route(path, { method });
         expect(response.status, `${method} ${path}`).toBe(404);
@@ -1514,7 +1663,7 @@ describe("Wondergate Phase 1 People", () => {
     const definitions = canonicalTools(bindings);
     const names = definitions.map(({ name }) => name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(36);
+    expect(names).toHaveLength(39);
     for (const endpoint of Object.values(mcpEndpoints)) {
       const count = selectEndpointTools(definitions, endpoint).length + 1;
       if (endpoint.maxTools !== null) expect(count).toBeLessThanOrEqual(28);

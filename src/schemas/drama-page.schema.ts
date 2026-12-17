@@ -4,7 +4,8 @@ import { booleanQuerySchema, limitSchema, pageSchema } from "./query.schema";
 
 const reserved = new Set(["contents", "trailers", "drama_contents", "restore", "search", "statistics", "check-duplicate"]);
 const dramaId = z.string().min(3).max(120)
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/, "Expected a lowercase kebab-case ID")
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Expected a lowercase kebab-case ID")
+  .refine((id) => id === id.trim(), "Expected a lowercase kebab-case ID")
   .refine((id) => !reserved.has(id), "Drama ID is reserved");
 
 export const dramaPageId = z.strictObject({ drama_id: dramaId });
@@ -50,6 +51,43 @@ export const dramaPageDocument = z.strictObject({
 export const dramaPagePatch = fields.partial()
   .refine((value) => Object.keys(value).length > 0, "At least one field is required");
 
+export const dramaPageRecord = z.strictObject({
+  drama: dramaPageId.extend({
+    id: z.number().int().positive(),
+    data_path: z.strictObject({ th: z.string(), en: z.string() }),
+    is_cdn: z.boolean(),
+  }),
+  meta: z.strictObject({
+    version: z.number().int().positive(),
+    created_at: z.iso.datetime(),
+    updated_at: z.iso.datetime(),
+    deleted_at: z.iso.datetime().nullable(),
+  }),
+});
+export const dramaPageDocumentRecord = z.strictObject({
+  document: dramaPageDocument,
+  meta: z.strictObject({
+    object_key: z.string(),
+    etag: z.string(),
+    write_etag: z.string().describe("Strong validator for REST writes."),
+    size_bytes: z.number().int().nonnegative(),
+    uploaded_at: z.iso.datetime(),
+    deleted_at: z.iso.datetime().nullable(),
+    parent_deleted_at: z.iso.datetime().nullable(),
+  }),
+});
+export const dramaPageListResult = z.strictObject({
+  data: z.array(dramaPageRecord),
+  pagination: z.strictObject({
+    page: z.number().int().positive(),
+    limit: z.number().int().positive(),
+    total: z.number().int().nonnegative(),
+    total_pages: z.number().int().nonnegative(),
+  }),
+});
+
+export type DramaPageRecord = z.infer<typeof dramaPageRecord>;
+export type DramaPageDocumentRecord = z.infer<typeof dramaPageDocumentRecord>;
 export type DramaPageIdentity = z.infer<typeof dramaPageIdentity>;
 export type DramaPageDocument = z.infer<typeof dramaPageDocument>;
 export type DramaPagePatch = z.infer<typeof dramaPagePatch>;

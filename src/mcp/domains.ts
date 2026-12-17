@@ -1,7 +1,7 @@
 export type McpProduct = "connect" | "wondergate";
 export type McpDomain = "legacy" | "people" | "music" | "drama";
 export type McpSubdomain = "trailers" | "contents" | null;
-export type McpToolGroup = "people" | "songs" | "drama_trailers" | "drama_contents";
+export type McpToolGroup = "people" | "songs" | "drama_trailers" | "drama_contents" | "drama_pages";
 
 export type WondergateCapabilityDomain = "people" | "music" | "songs" | "drama" | "connect";
 export type CapabilityScope = "people" | "songs" | "drama" | "drama_trailers" | "drama_contents" | "connect";
@@ -70,6 +70,12 @@ export const mcpEndpoints = {
     name: "chorn-planet-wondergate-drama-contents",
     selection: { groups: ["drama_contents"] },
     scope: "drama_contents", capabilityDomains: ["drama"], maxTools: MAX_DOMAIN_TOOLS,
+  },
+  "/wondergate/drama": {
+    path: "/wondergate/drama", product: "wondergate", domain: "drama", subdomain: null,
+    name: "chorn-planet-wondergate-drama",
+    selection: { groups: ["drama_trailers", "drama_contents", "drama_pages"], names: ["get_person", "get_song"] },
+    scope: "drama", capabilityDomains: ["drama"], maxTools: MAX_DOMAIN_TOOLS,
   },
   "/wondergate/music": {
     path: "/wondergate/music", product: "wondergate", domain: "music", subdomain: null,
