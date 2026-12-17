@@ -68,6 +68,7 @@ validation and business services.
 | --- | --- | ---: | ---: |
 | Chorn Planet Wondergate — People (Phase 1) | `https://connect.chornplanet.com/wondergate/people` | 2 | 2 |
 | Chorn Planet Wondergate — Drama Trailers | `https://connect.chornplanet.com/wondergate/drama-trailers` | 10 | 6 |
+| Chorn Planet Wondergate — Drama Contents | `https://connect.chornplanet.com/wondergate/drama-contents` | 10 | 6 |
 | Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
 | Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
 | Chorn Planet Drama (legacy) | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
@@ -925,8 +926,8 @@ order and duplicates. Tags are never appended to the narrative.
 REST requires `Authorization: Bearer <API_TOKEN>` and uses the paths below
 relative to `/v1/drama/contents`. MCP discovery is available under
 `get_connect_capabilities` with `{"domain":"drama"}` on the active Drama catalog
-(legacy `/mcp/drama` during migration; Wondergate Drama Contents are added in a
-later approved phase). MCP uses `people:read` for reads, plus `people:write`
+(`/wondergate/drama-contents` or legacy `/mcp/drama` during migration).
+MCP uses `people:read` for reads, plus `people:write`
 for writes. The read-only key can call read tools. The existing People, Songs,
 and Trailer tools retain their contracts. REST/OpenAPI, the MCP server, and the
 capability schema are `3.0.0`; REST contract behavior is unchanged from
