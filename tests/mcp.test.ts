@@ -1083,6 +1083,50 @@ describe("Wondergate Drama Contents", () => {
   });
 });
 
+describe("Wondergate Music", () => {
+  const path = "/wondergate/music";
+  const target = `${origin}${path}`;
+
+  it("exposes the Songs catalog with only a read-only artist lookup", async () => {
+    const grant = await issueToken(["people:read", "people:write"], "177541703", target);
+    const send = async (method: string, params: object, auth: HeadersInit = grant.headers, modern = false) =>
+      (await responseBody(await rpc(method, params, auth, modern, {}, "2025-11-25", path))).result;
+    const listed = await send("tools/list", {});
+    const names = [
+      "get_person", "get_song", "search_songs", "list_songs", "check_duplicate_song", "get_song_statistics",
+      "create_song", "update_song", "delete_song", "restore_song", "get_connect_capabilities",
+    ];
+    expect(listed.nextCursor).toBeUndefined();
+    expect(listed.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    expect(listed.tools[0].annotations.readOnlyHint).toBe(true);
+    const modern = await send("tools/list", {}, grant.headers, true);
+    expect(modern.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    expect(JSON.stringify(modern.tools)).not.toMatch(/\(\?(?:[=!]|<[=!])/);
+    const readonly = await send("tools/list", {}, dot);
+    expect(readonly.tools.map(({ name }: { name: string }) => name)).toEqual([...names.slice(0, 6), "get_connect_capabilities"]);
+    const capabilities = (await send("tools/call", {
+      name: "get_connect_capabilities", arguments: { domain: "music" },
+    })).structuredContent;
+    expect(capabilities).toMatchObject({
+      server: { name: "chorn-planet-wondergate-music" }, canonical_resource: target,
+      active_domain: "music", registered_tool_count: 11,
+    });
+    expect(capabilities.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    const mismatch = await send("tools/call", { name: "get_connect_capabilities", arguments: { domain: "people" } });
+    expect(mismatch.structuredContent.error.code).toBe("MCP_DOMAIN_MISMATCH");
+    expect((await rpc("tools/list", {}, grant.headers, false, {}, "2025-11-25", "/wondergate/drama-contents")).status).toBe(401);
+
+    const song = songPayload("wondergate-music-song", { song_name: "Wondergate Music Song" });
+    const artist = await send("tools/call", { name: "get_person", arguments: { people_id: song.people_id } });
+    expect(artist.structuredContent.data).toMatchObject({
+      person: { people_id: song.people_id }, meta: { deleted_at: null },
+    });
+    expect((await send("tools/call", { name: "create_song", arguments: { song } })).isError).toBe(false);
+    const read = await send("tools/call", { name: "get_song", arguments: { song_id: song.song_id } });
+    expect(read.structuredContent).toEqual(await (await api(`/v1/songs/${song.song_id}`)).json());
+  });
+});
+
 describe("Wondergate Phase 1 People", () => {
   const path = "/wondergate/people";
   const target = `${origin}${path}`;
@@ -1294,7 +1338,7 @@ describe("Wondergate Phase 1 People", () => {
   });
 
   it("serves no /wondergate aggregate, wildcard, or unapproved Wondergate routes", async () => {
-    for (const path of ["/wondergate", "/wondergate/", "/wondergate/music", "/wondergate/people/"]) {
+    for (const path of ["/wondergate", "/wondergate/", "/wondergate/drama", "/wondergate/people/", "/wondergate/music/"]) {
       for (const method of ["GET", "POST"]) {
         const response = await route(path, { method });
         expect(response.status, `${method} ${path}`).toBe(404);

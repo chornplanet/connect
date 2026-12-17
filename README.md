@@ -69,6 +69,7 @@ validation and business services.
 | Chorn Planet Wondergate — People (Phase 1) | `https://connect.chornplanet.com/wondergate/people` | 2 | 2 |
 | Chorn Planet Wondergate — Drama Trailers | `https://connect.chornplanet.com/wondergate/drama-trailers` | 10 | 6 |
 | Chorn Planet Wondergate — Drama Contents | `https://connect.chornplanet.com/wondergate/drama-contents` | 10 | 6 |
+| Chorn Planet Wondergate — Music | `https://connect.chornplanet.com/wondergate/music` | 11 | 7 |
 | Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
 | Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
 | Chorn Planet Drama (legacy) | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
@@ -76,9 +77,10 @@ validation and business services.
 
 Wondergate Phase 1 exposes only `get_person` and `get_connect_capabilities`
 with the server identity `chorn-planet-wondergate-people` and Wondergate product
-identity (`One Gate. Infinite Worlds.`). The approved rollout adds Drama
-Trailers, Drama Contents, integrated Drama, then Music. Each next catalog
-follows direct MCP and actual ChatGPT verification of the preceding phase. Wondergate has no
+identity (`One Gate. Infinite Worlds.`). The Drama rollout proceeds from Drama
+Trailers to Drama Contents to integrated Drama, with direct MCP and actual
+ChatGPT verification before advancing. Music releases independently and
+requires its own direct MCP and ChatGPT verification. Wondergate has no
 `/wondergate` aggregate endpoint, wildcard route, alias, or redirect. Each
 endpoint may register at most 28 tools including `get_connect_capabilities`;
 target catalog counts are People 10, Music 11, Drama 24, Drama Trailers 10,
@@ -92,7 +94,8 @@ catalog](#songs), and Drama manages present-world [Drama Trailers](#drama-traile
 and [Drama Contents](#drama-contents). Every catalog includes
 `get_connect_capabilities`. Future Story is a separate domain. Drama validates
 cast and soundtrack references in D1 through shared services; publication
-documents stay in R2.
+documents stay in R2. Wondergate Music includes the read-only `get_person`
+tool to verify a song's artist.
 
 Dedicated endpoints have a permanent 28-tool limit, including discovery, to
 reduce tool context overhead and keep unrelated operations out of integrations.
