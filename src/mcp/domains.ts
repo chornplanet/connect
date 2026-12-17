@@ -71,6 +71,12 @@ export const mcpEndpoints = {
     selection: { groups: ["drama_contents"] },
     scope: "drama_contents", capabilityDomains: ["drama"], maxTools: MAX_DOMAIN_TOOLS,
   },
+  "/wondergate/music": {
+    path: "/wondergate/music", product: "wondergate", domain: "music", subdomain: null,
+    name: "chorn-planet-wondergate-music",
+    selection: { groups: ["songs"], names: ["get_person"] },
+    scope: "songs", capabilityDomains: ["songs", "music"], maxTools: MAX_DOMAIN_TOOLS,
+  },
 } as const satisfies Record<string, McpEndpointDefinition>;
 
 export type McpEndpoint = McpEndpointDefinition;
