@@ -1024,8 +1024,8 @@ describe("Wondergate Drama Trailers", () => {
 describe("Wondergate Drama Contents", () => {
   const path = "/wondergate/drama-contents";
   const target = `${origin}${path}`;
-  const send = (method: string, params: object, auth: HeadersInit) =>
-    rpc(method, params, auth, false, {}, "2025-11-25", path);
+  const send = (method: string, params: object, auth: HeadersInit, modern = false) =>
+    rpc(method, params, auth, modern, {}, "2025-11-25", path);
 
   it("discovers only the Contents catalog and reads both persisted languages", async () => {
     const grant = await issueToken(["people:read", "people:write"], "177541703", target);
@@ -1038,6 +1038,16 @@ describe("Wondergate Drama Contents", () => {
     const listed = (await responseBody(await send("tools/list", {}, grant.headers))).result;
     expect(listed.nextCursor).toBeUndefined();
     expect(listed.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    const modernListed = (await responseBody(await send("tools/list", {}, grant.headers, true))).result;
+    for (const catalog of [listed, modernListed]) {
+      const create = catalog.tools.find(({ name }: { name: string }) => name === "create_drama_content");
+      const bilingual = catalog.tools.find(({ name }: { name: string }) => name === "get_bilingual_drama_content");
+      const createTemplate = create.inputSchema.properties.drama_content.properties.music_template;
+      expect(createTemplate).toMatchObject({ type: "string", maxLength: 2000 });
+      expect(createTemplate).not.toHaveProperty("pattern");
+      expect(JSON.stringify(bilingual.outputSchema)).toContain('"music_template"');
+      expect(JSON.stringify(catalog.tools)).not.toMatch(/\(\?(?:[=!]|<[=!])/);
+    }
     const capabilities = (await responseBody(await send("tools/call", {
       name: "get_connect_capabilities", arguments: {},
     }, grant.headers))).result.structuredContent;
@@ -1053,6 +1063,12 @@ describe("Wondergate Drama Contents", () => {
 
     const drama_trailer_id = "wondergate-content-parent";
     await createContentParent(drama_trailer_id);
+    const invalid = contentPayload(drama_trailer_id, "th");
+    const rejected = await responseBody(await send("tools/call", {
+      name: "create_drama_content",
+      arguments: { drama_content: { ...invalid, music_template: `${invalid.music_template}\n` } },
+    }, grant.headers));
+    expect(rejected.error ?? rejected.result?.isError).toBeTruthy();
     for (const language of ["th", "en"] as const) {
       const response = await responseBody(await send("tools/call", {
         name: "create_drama_content", arguments: { drama_content: contentPayload(drama_trailer_id, language) },
