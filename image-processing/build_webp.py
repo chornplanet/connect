@@ -1,22 +1,15 @@
-"""Private Worker that builds missing variants from a Connect R2 manifest."""
+"""Stage missing variants from a Connect R2 manifest for manual upload."""
 
 import json
 import re
 import sys
 from dataclasses import dataclass
 from io import BytesIO
-from urllib.parse import urlsplit
+from pathlib import Path
 
 from PIL import Image
 
-if sys.platform == "emscripten":
-    from js import Headers, Object, Uint8Array
-    from pyodide.ffi import to_js
-    from workers import Response, WorkerEntrypoint
-else:
-    # The encoder and manifest reader are also used by native Python tests and tooling.
-    WorkerEntrypoint = object
-
+DRIVE_ROOT = Path("/mnt/g/My Drive/Chorn Planet")
 MAX_SOURCE_BYTES = 12 * 1024 * 1024
 MAX_SOURCE_PIXELS = 6_000_000
 MAX_TARGET_PIXELS = 4_000_000
@@ -96,118 +89,89 @@ def encode_variant(image, variant):
         return output.getvalue()
 
 
-async def build_variants(storage, source_key, variants):
-    results = {}
-    missing = []
-    for variant in variants:
-        existing = await storage.head(variant.key)
-        if existing is None:
-            missing.append(variant)
-        else:
-            results[variant.name] = "existing" if existing.usable(variant.content_type) else "failed"
-
-    if missing:
+def stage_variant(root, variant, image):
+    target = root / variant.key
+    if target.resolve() != target:
+        raise ValueError("A staging path resolves outside its expected location")
+    expected_size = fit_dimensions(image.width, image.height, variant.width, variant.height)
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        encoded = encode_variant(image, variant)
         try:
-            source = await storage.read_source(source_key)
-            with Image.open(BytesIO(source), formats=["PNG"]) as original:
-                if original.width * original.height > MAX_SOURCE_PIXELS:
-                    raise ValueError("Source PNG exceeds the pixel limit")
-                mode = "RGBA" if "A" in original.getbands() or "transparency" in original.info else "RGB"
-                with original.convert(mode) as image:
-                    for variant in missing:
-                        try:
-                            encoded = encode_variant(image, variant)
-                            results[variant.name] = await storage.put_if_missing(variant, encoded)
-                        except (OSError, ValueError):
-                            results[variant.name] = "failed"
-        except (OSError, ValueError, Image.DecompressionBombError):
+            output = target.open("xb")
+        except FileExistsError:
             pass
-    return [{"name": variant.name, "status": results.get(variant.name, "failed")} for variant in variants]
+        else:
+            try:
+                with output:
+                    output.write(encoded)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+            return "staged"
+    fmt = "PNG" if variant.name == "open_graph" else "WEBP"
+    with Image.open(target, formats=[fmt]) as existing:
+        if existing.size != expected_size:
+            raise ValueError("An existing staged file has the wrong dimensions")
+        existing.load()
+    return "already_staged"
 
 
-@dataclass(frozen=True)
-class Asset:
-    size: int
-    content_type: str | None
-    deleted: bool
-    version: str
-
-    def usable(self, content_type):
-        return self.size > 0 and not self.deleted and self.content_type == content_type
-
-
-class AssetStorage:
-    def __init__(self, bucket):
-        self.bucket = bucket
-
-    async def head(self, key):
-        obj = await self.bucket.head(key)
-        if obj is None:
-            return None
-        return Asset(obj.size, getattr(obj.httpMetadata, "contentType", None),
-                     bool(getattr(obj.customMetadata, "deleted_at", None)), obj.version)
-
-    async def read_source(self, key):
-        obj = await self.bucket.get(key)
-        if obj is None:
-            raise ValueError("Source PNG is missing")
-        if not 0 < obj.size <= MAX_SOURCE_BYTES or getattr(obj.customMetadata, "deleted_at", None):
-            await obj.body.cancel()
-            raise ValueError("Source PNG is empty, deleted, or too large")
-        return Uint8Array.new(await obj.arrayBuffer()).to_py().tobytes()
-
-    async def put_if_missing(self, variant, encoded):
-        condition = Headers.new()
-        condition.set("If-None-Match", "*")
-        options = to_js(
-            {"onlyIf": condition, "httpMetadata": {"contentType": variant.content_type}},
-            dict_converter=Object.fromEntries,
-        )
-        saved = await self.bucket.put(variant.key, to_js(encoded), options)
-        verified = await self.head(variant.key)
-        if verified is None or not verified.usable(variant.content_type):
-            return "failed"
-        if saved is None:
-            return "existing"
-        return "generated" if verified.version == saved.version and verified.size == len(encoded) else "failed"
+def stage_variants(root, source, variants):
+    with Image.open(BytesIO(source), formats=["PNG"]) as original:
+        if original.width * original.height > MAX_SOURCE_PIXELS:
+            raise ValueError("Source PNG exceeds the pixel limit")
+        mode = "RGBA" if "A" in original.getbands() or "transparency" in original.info else "RGB"
+        with original.convert(mode) as image:
+            for variant in variants:
+                try:
+                    yield {"key": variant.key, "status": stage_variant(root, variant, image)}
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    yield {"key": variant.key, "status": "failed"}
 
 
-class Default(WorkerEntrypoint):
-    async def fetch(self, request):
-        if request.method != "POST" or urlsplit(request.url).path != "/build":
-            return Response.json({"code": "NOT_FOUND"}, status=404)
+def source_path(root, directory, key):
+    canonical = root / key
+    if canonical.is_file():
+        return canonical
+    # The existing 2569 source folders on G: predate the annual R2 prefix.
+    prefix = "drama/life-story-2569/"
+    if directory.startswith(prefix):
+        legacy = root / "drama" / key.removeprefix(prefix)
+        if legacy.is_file():
+            return legacy
+        if key == f"{prefix}classroom-behind-the-screen/square/s.default.png":
+            return legacy.with_name("s.square.png")
+    return canonical
 
-        try:
-            payload = await request.json()
-            trailer_id = payload["drama_trailer_id"]
-            key = payload["manifest_key"]
-            etag = payload["etag"]
-            group = payload["group"]
-            index = payload["index"]
-            if (
-                not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", trailer_id)
-                or not re.fullmatch(rf"drama/life-story-[0-9]+/{trailer_id}/image\.json", key)
-                or not isinstance(etag, str)
-                or group not in GROUP_SIZES
-                or type(index) is not int
-                or not 0 <= index < GROUP_SIZES[group]
-            ):
-                raise ValueError("Invalid build request")
-        except (KeyError, TypeError, ValueError):
-            return Response.json({"code": "INVALID_BUILD_REQUEST"}, status=400)
 
-        obj = await self.env.DRAMA_CONTENT_BUCKET.get(key)
-        if obj is None:
-            return Response.json({"code": "IMAGE_MANIFEST_MISSING"}, status=404)
-        if obj.etag != etag or obj.size > MAX_MANIFEST_BYTES or getattr(obj.customMetadata, "deleted_at", None):
-            await obj.body.cancel()
-            return Response.json({"code": "IMAGE_MANIFEST_CHANGED"}, status=409)
+def main():
+    # The launcher supplies only manifest metadata. Source PNGs are local.
+    task = json.loads(sys.stdin.buffer.readline(MAX_MANIFEST_BYTES + 4096))
+    directory = task["directory"]
+    trailer = task["trailer"]
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", trailer) or not re.fullmatch(
+        rf"drama/life-story-[0-9]+/{trailer}", directory
+    ):
+        raise ValueError("Invalid trailer directory")
+    source_key, variants = image_jobs(task["manifest"], trailer, directory, task["group"], task["index"])
+    missing = set(task["missing"])
+    work = [variant for variant in variants if variant.key in missing]
+    if {variant.key for variant in work} != missing:
+        raise ValueError("Invalid variant selection")
+    root = DRIVE_ROOT.resolve(strict=True)
+    local_source = source_path(root, directory, source_key).resolve(strict=True)
+    if not local_source.is_relative_to(root / "drama"):
+        raise ValueError("Source PNG resolves outside the Drama directory")
+    with local_source.open("rb") as file:
+        source = file.read(MAX_SOURCE_BYTES + 1)
+    if not 0 < len(source) <= MAX_SOURCE_BYTES:
+        raise ValueError("Source PNG is empty or too large")
+    print(json.dumps(list(stage_variants(root, source, work))))
 
-        try:
-            manifest = json.loads(await obj.text())
-            source, variants = image_jobs(manifest, trailer_id, key.rsplit("/", 1)[0], group, index)
-        except (KeyError, TypeError, ValueError, IndexError):
-            return Response.json({"code": "IMAGE_MANIFEST_INVALID"}, status=400)
 
-        results = await build_variants(AssetStorage(self.env.DRAMA_ASSET_BUCKET), source, variants)
-        return Response.json({"results": results})
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, IndexError, TypeError, Image.DecompressionBombError):
+        sys.exit("Invalid staging request or unreadable base PNG")

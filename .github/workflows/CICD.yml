@@ -55,6 +55,3 @@ jobs:
 
       - name: Test image generation
         run: uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py
-
-      - name: Build Python Worker (dry run)
-        run: pnpm build:webp
