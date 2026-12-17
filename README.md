@@ -1253,6 +1253,16 @@ subdirectories and trailer directories. It keeps base PNGs and leaves `ep2/`
 alone. Run it after the required media are in R2 and keep the local base PNGs
 for future builds.
 
+For one trailer, set `API_TOKEN` to the production Connect Bearer token and
+`R2_ASSET_BUCKET` to the production asset bucket, then run
+`pnpm clean:webp --apply --trailer <trailer-slug>` from WSL. It calls the
+trailer-scoped `/v1/build_webp/start/<trailer-slug>` and
+`/v1/build_webp/clean_images/<trailer-slug>` with the same token. It cleans Drive
+files only after the D1 completion flag is true and the R2 cleanup succeeds.
+Local files whose type, size or checksum cannot be matched to R2 are retained
+and reported. Use `--dry-run --trailer <trailer-slug>` to preview local
+candidates for a completed trailer without calling either POST.
+
 Use `pnpm build` for the Connect and data-gateway dry runs and
 `uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py`
 for the encoder tests.

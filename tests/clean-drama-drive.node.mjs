@@ -23,6 +23,9 @@ test("previews and removes selected media while keeping sources, episode media a
   const planned = { drama_trailer_id: trailer.drama_trailer_id, webp: 1, open_graph: 1, video: 1, directories: 5 };
   assert.deepEqual(await cleanTrailer(root, trailer, false), planned);
   assert.deepEqual(await files(), [...targets, ...preserved].map((name) => join(directory, name)).sort());
+  assert.deepEqual(await cleanTrailer(root, trailer, true, async () => false),
+    { ...planned, webp: 0, open_graph: 0, video: 0, directories: 0 });
+  assert.deepEqual(await files(), [...targets, ...preserved].map((name) => join(directory, name)).sort());
   assert.deepEqual(await cleanTrailer(root, trailer, true), planned);
   assert.deepEqual(await files(), preserved.map((name) => join(directory, name)).sort());
   assert.deepEqual(await readdir(other), ["keep.webp"]);

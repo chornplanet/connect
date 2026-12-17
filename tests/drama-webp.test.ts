@@ -13,8 +13,8 @@ it("verifies manually uploaded variants, persists partial progress, and serializ
   const assets = env.DRAMA_ASSET_BUCKET!;
   const post = { method: "POST" };
   const endpoint = "/v1/build_webp/start";
-  const start = async () => {
-    const response = await api(endpoint, post);
+  const start = async (slug?: string) => {
+    const response = await api(slug === undefined ? endpoint : `${endpoint}/${slug}`, post);
     expect(response.status).toBe(200);
     return (await response.json<{ data: { eligible: number; results: Array<{ status: string }> } }>()).data;
   };
@@ -33,6 +33,8 @@ it("verifies manually uploaded variants, persists partial progress, and serializ
   expect(await start()).toMatchObject({ eligible: 0, results: [] });
   await setEligible(id);
   expect((await registerThai()).status).toBe(201);
+  expect((await api(`${endpoint}/${id}`, post, null)).status).toBe(401);
+  expect(await start("webp-not-ready")).toMatchObject({ eligible: 0, results: [] });
 
   const manifest = await read();
   const existing = manifest.image.square[0].mobile.src.slice("/assets/".length);
@@ -105,7 +107,7 @@ it("verifies manually uploaded variants, persists partial progress, and serializ
   expect((await read()).image.square[0].is_remove).toBe(true);
   expect(await assets.head(base)).not.toBeNull();
 
-  const [first, second] = await Promise.all([start(), start()]);
+  const [first, second] = await Promise.all([start(id), start(id)]);
   const results = [...first.results, ...second.results];
   expect(results.filter(({ status }) => status === "completed")).toEqual([
     expect.objectContaining({
@@ -140,8 +142,8 @@ it("cleans only verified base PNGs, including Classroom's legacy key, and preser
   const assets = env.DRAMA_ASSET_BUCKET!;
   const post = { method: "POST" };
   const endpoint = "/v1/build_webp/clean_images";
-  const cleanup = async () => {
-    const response = await api(endpoint, post);
+  const cleanup = async (slug = id) => {
+    const response = await api(`${endpoint}/${slug}`, post);
     expect(response.status).toBe(200);
     const { data } = await response.json<{ data: { results: Array<{ drama_trailer_id: string }> } }>();
     return data.results.find(({ drama_trailer_id }) => drama_trailer_id === id);
@@ -150,6 +152,7 @@ it("cleans only verified base PNGs, including Classroom's legacy key, and preser
   const key = (src: string) => src.slice("/assets/".length);
 
   expect((await api(endpoint, post, null)).status).toBe(401);
+  expect((await api(`${endpoint}/${id}`, post, null)).status).toBe(401);
   expect((await createContentParent(id)).status).toBe(201);
   expect((await api("/v1/drama/contents/th", jsonBody(contentPayload(id)))).status).toBe(201);
   expect(await cleanup()).toBeUndefined();
@@ -170,6 +173,8 @@ it("cleans only verified base PNGs, including Classroom's legacy key, and preser
   await data.put(imageKey, JSON.stringify(manifest));
   await env.DB.prepare("UPDATE drama_trailers SET is_base_png = 1, is_created_webp_open_graph = 1 WHERE drama_trailer_id = ?")
     .bind(id).run();
+  expect(await cleanup("other-trailer")).toBeUndefined();
+  expect(await assets.head(legacy)).not.toBeNull();
 
   const openGraph = key(entries[1].variants.find(({ name }) => name === "open_graph")!.variant.src);
   await assets.delete(openGraph);
