@@ -67,6 +67,7 @@ validation and business services.
 | Connector | URL | OAuth tools | Read-only key tools |
 | --- | --- | ---: | ---: |
 | Chorn Planet Wondergate — People (Phase 1) | `https://connect.chornplanet.com/wondergate/people` | 2 | 2 |
+| Chorn Planet Wondergate — Drama Trailers | `https://connect.chornplanet.com/wondergate/drama-trailers` | 10 | 6 |
 | Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
 | Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
 | Chorn Planet Drama (legacy) | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
@@ -74,12 +75,12 @@ validation and business services.
 
 Wondergate Phase 1 exposes only `get_person` and `get_connect_capabilities`
 with the server identity `chorn-planet-wondergate-people` and Wondergate product
-identity (`One Gate. Infinite Worlds.`). Later approved phases add Music,
-Drama, Drama Trailers, and Drama Contents catalogs only after direct MCP and
-actual ChatGPT verification of the preceding phase. Wondergate has no
+identity (`One Gate. Infinite Worlds.`). The approved rollout adds Drama
+Trailers, Drama Contents, integrated Drama, then Music. Each next catalog
+follows direct MCP and actual ChatGPT verification of the preceding phase. Wondergate has no
 `/wondergate` aggregate endpoint, wildcard route, alias, or redirect. Each
 endpoint may register at most 28 tools including `get_connect_capabilities`;
-target catalog counts are People 10, Music 10, Drama 19, Drama Trailers 10,
+target catalog counts are People 10, Music 11, Drama 24, Drama Trailers 10,
 and Drama Contents 10. The distinct server identities are
 `chorn-planet-wondergate-people`, `chorn-planet-wondergate-music`,
 `chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`, and
@@ -151,7 +152,8 @@ endpoints use the dedicated Wondergate GitHub OAuth application; legacy
 endpoints continue to use the legacy Connect application during migration. In
 a new conversation, select the connector and try `get_connect_capabilities`
 with `{}` and a read operation. For Wondergate People Phase 1, use `get_person`
-with a verified `people_id`; for legacy Drama, use
+with a verified `people_id`; for Wondergate Drama Trailers, use
+`get_drama_trailer` with `{"drama_trailer_id":"after-the-rain"}`; for legacy Drama, use
 `get_bilingual_drama_content` with
 `{"drama_trailer_id":"the-day-no-one-sees-us"}`. Direct MCP checks and actual
 ChatGPT discovery/callability verification are separate rollout gates; do not
@@ -705,9 +707,8 @@ contains aggregate counts.
 
 REST paths below are relative to `/v1/drama/trailers`; `/v1/drama_trailers`
 and `/api/drama/trailers` serve the same contract. MCP exposes the trailer
-tools through the active Drama catalog (`/mcp/drama` during migration) using
-the existing `people:read` / `people:write` scopes; Wondergate Drama Trailers
-are added in a later approved phase.
+tools through `/wondergate/drama-trailers` and legacy `/mcp/drama` during
+migration, using the existing `people:read` / `people:write` scopes.
 
 | REST | MCP | Behavior |
 | --- | --- | --- |
