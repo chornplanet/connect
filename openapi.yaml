@@ -1865,14 +1865,14 @@ paths:
       parameters: *songVersionParameters
       responses: *songMutationResponses
   /v1/build_webp/start:
-    post:
+    post: &webpStart
       tags: [Drama Trailers]
       summary: Finalize uploaded Drama trailer media
       description: >
         Synchronously verifies the uploaded WebP and Open Graph variants and intro MP4 in R2 for active trailers
         with base PNGs ready and generation incomplete. For each verified trailer, regenerates the Drama overview,
         then cleans its R2 base PNGs and sets the completion flag. Retry after uploading missing media or resolving
-        an overview or cleanup failure.
+        an overview or cleanup failure. The trailer-scoped path processes only the specified trailer.
       responses:
         "200":
           description: Batch summary, including individual trailer failures. A concurrent batch can finish a trailer first, reported as skipped.
@@ -1917,14 +1917,21 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/build_webp/start/{trailer}:
+    parameters: &webpTrailerParameter
+      - name: trailer
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/DramaTrailerId" }
+    post: *webpStart
   /v1/build_webp/clean_images:
-    post:
+    post: &webpCleanImages
       tags: [Drama Trailers]
       summary: Remove base PNGs after manual variant upload and verification
       description: >
         For active trailers with is_created_webp_open_graph true, rechecks uploaded variants,
         marks base records is_remove in the data bucket, then removes their PNGs from the asset bucket.
-        This can be retried after a partial failure.
+        This can be retried after a partial failure. The trailer-scoped path processes only the specified trailer.
       responses:
         "200":
           description: Cleanup summary, including individual trailer failures and already-clean trailers.
@@ -1962,6 +1969,9 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/build_webp/clean_images/{trailer}:
+    parameters: *webpTrailerParameter
+    post: *webpCleanImages
   /v1/drama/trailers: &dramaCollection
     get:
       tags: [Drama Trailers]

@@ -1,5 +1,7 @@
-import { Hono } from "hono";
-import { requestId } from "../lib/http";
+import { Hono, type Context } from "hono";
+import { z } from "zod";
+import { parseParams, requestId } from "../lib/http";
+import { dramaTrailerIdSchema } from "../schemas/drama-trailer.schema";
 import {
   completedWebpTrailers, eligibleWebpTrailers, webpResult, webpUnavailable, type WebpCleanupResult, type WebpResult,
 } from "../services/drama-webp.service";
@@ -7,6 +9,7 @@ import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import type { AppContext, AppEnv } from "../types/env";
 
 export const buildWebpRoutes = new Hono<AppContext>();
+const trailerParams = z.strictObject({ trailer: dramaTrailerIdSchema.optional() });
 
 function requireWebpStorage(env: AppEnv) {
   if (!env.DRAMA_CONTENT_BUCKET || !env.DRAMA_ASSET_BUCKET || !env.DRAMA_WRITES) {
@@ -14,10 +17,11 @@ function requireWebpStorage(env: AppEnv) {
   }
 }
 
-buildWebpRoutes.post("/start", async (c) => {
+async function start(c: Context<AppContext>) {
   const env = c.env;
   requireWebpStorage(env);
-  const eligible = await eligibleWebpTrailers(env.DB);
+  const { trailer } = parseParams(c, trailerParams);
+  const eligible = await eligibleWebpTrailers(env.DB, trailer);
   const results: WebpResult[] = [];
   for (const { drama_trailer_id: id } of eligible) {
     let result: WebpResult;
@@ -46,12 +50,13 @@ buildWebpRoutes.post("/start", async (c) => {
       results,
     },
   });
-});
+}
 
-buildWebpRoutes.post("/clean_images", async (c) => {
+async function cleanImages(c: Context<AppContext>) {
   const env = c.env;
   requireWebpStorage(env);
-  const eligible = await completedWebpTrailers(env.DB);
+  const { trailer } = parseParams(c, trailerParams);
+  const eligible = await completedWebpTrailers(env.DB, trailer);
   const results: WebpCleanupResult[] = [];
   for (const { drama_trailer_id: id } of eligible) {
     let result: WebpCleanupResult;
@@ -80,4 +85,9 @@ buildWebpRoutes.post("/clean_images", async (c) => {
       results,
     },
   });
-});
+}
+
+buildWebpRoutes.post("/start", start);
+buildWebpRoutes.post("/start/:trailer", start);
+buildWebpRoutes.post("/clean_images", cleanImages);
+buildWebpRoutes.post("/clean_images/:trailer", cleanImages);

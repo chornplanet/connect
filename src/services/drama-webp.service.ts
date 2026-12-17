@@ -30,14 +30,19 @@ export function webpResult(id: string): WebpResult {
 const eligibility = "deleted_at IS NULL AND is_base_png = 1 AND is_created_webp_open_graph = 0";
 const cleanupEligibility = "deleted_at IS NULL AND is_created_webp_open_graph = 1";
 
-export async function eligibleWebpTrailers(db: D1Database) {
-  return (await db.prepare(`SELECT drama_trailer_id FROM drama_trailers WHERE ${eligibility} ORDER BY id`)
-    .all<{ drama_trailer_id: string }>()).results;
+async function selectWebpTrailers(db: D1Database, condition: string, trailer?: string) {
+  const sql = `SELECT drama_trailer_id FROM drama_trailers WHERE ${condition}`;
+  const query = trailer === undefined ? db.prepare(`${sql} ORDER BY id`)
+    : db.prepare(`${sql} AND drama_trailer_id = ? ORDER BY id`).bind(trailer);
+  return (await query.all<{ drama_trailer_id: string }>()).results;
 }
 
-export async function completedWebpTrailers(db: D1Database) {
-  return (await db.prepare(`SELECT drama_trailer_id FROM drama_trailers WHERE ${cleanupEligibility} ORDER BY id`)
-    .all<{ drama_trailer_id: string }>()).results;
+export function eligibleWebpTrailers(db: D1Database, trailer?: string) {
+  return selectWebpTrailers(db, eligibility, trailer);
+}
+
+export function completedWebpTrailers(db: D1Database, trailer?: string) {
+  return selectWebpTrailers(db, cleanupEligibility, trailer);
 }
 
 function imagePlan(manifest: DramaImageManifest, directory: string) {
