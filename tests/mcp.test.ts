@@ -51,12 +51,13 @@ async function authorizeUrl(clientId: string, scope: string, redirect = redirect
   })}`;
 }
 
-function exchange(clientId: string, code: string, codeVerifier = verifier, target = resource, redirect = redirectUri) {
+function exchange(clientId: string, code: string, codeVerifier = verifier, target = resource, headers?: HeadersInit) {
   return route("/oauth/token", {
     method: "POST",
+    headers,
     body: new URLSearchParams({
       grant_type: "authorization_code", client_id: clientId, code, resource: target,
-      redirect_uri: redirect, code_verifier: codeVerifier,
+      redirect_uri: redirectUri, code_verifier: codeVerifier,
     }),
   });
 }
@@ -66,7 +67,10 @@ async function issueToken(scopes: string[], userId: string, target = resource) {
   const { clientId } = await oauth.createClient({ redirectUris: [redirectUri], tokenEndpointAuthMethod: "none" });
   const request = await oauth.parseAuthRequest(new Request(origin + await authorizeUrl(clientId, scopes.join(" "), redirectUri, target)));
   const { redirectTo } = await oauth.completeAuthorization({ request, userId, scope: scopes, metadata: {}, props: {} });
-  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!, verifier, target);
+  // Fixture grants have a separate rate-limit bucket from the OAuth flow tests.
+  const response = await exchange(clientId, new URL(redirectTo).searchParams.get("code")!, verifier, target, {
+    "CF-Connecting-IP": "192.0.2.1",
+  });
   expect(response.status).toBe(200);
   const { access_token, refresh_token } = await response.json<{ access_token: string; refresh_token: string }>();
   return { headers: { Authorization: `Bearer ${access_token}` }, refresh_token, clientId, accessToken: access_token };
@@ -1014,6 +1018,52 @@ describe("Wondergate Drama Trailers", () => {
       name: "get_drama_trailer", arguments: { drama_trailer_id },
     }, grant.headers));
     expect(result.result.structuredContent).toEqual(await (await api(`/v1/drama/trailers/${drama_trailer_id}`)).json());
+  });
+});
+
+describe("Wondergate Drama Contents", () => {
+  const path = "/wondergate/drama-contents";
+  const target = `${origin}${path}`;
+  const send = (method: string, params: object, auth: HeadersInit) =>
+    rpc(method, params, auth, false, {}, "2025-11-25", path);
+
+  it("discovers only the Contents catalog and reads both persisted languages", async () => {
+    const grant = await issueToken(["people:read", "people:write"], "177541703", target);
+    const names = [
+      "get_drama_content", "get_bilingual_drama_content", "list_drama_contents",
+      "check_duplicate_drama_content", "get_drama_content_statistics",
+      "create_drama_content", "update_drama_content", "delete_drama_content", "restore_drama_content",
+      "get_connect_capabilities",
+    ];
+    const listed = (await responseBody(await send("tools/list", {}, grant.headers))).result;
+    expect(listed.nextCursor).toBeUndefined();
+    expect(listed.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    const capabilities = (await responseBody(await send("tools/call", {
+      name: "get_connect_capabilities", arguments: {},
+    }, grant.headers))).result.structuredContent;
+    expect(capabilities).toMatchObject({
+      server: { name: "chorn-planet-wondergate-drama-contents" },
+      canonical_resource: target, active_subdomain: "contents", registered_tool_count: 10,
+      drama_content_contract: { language_fallback: false },
+    });
+    expect(capabilities).not.toHaveProperty("drama_contract");
+    const readonly = (await responseBody(await send("tools/list", {}, dot))).result;
+    expect(readonly.tools.map(({ name }: { name: string }) => name)).toEqual([...names.slice(0, 5), names[9]]);
+    expect((await rpc("tools/list", {}, grant.headers, false, {}, "2025-11-25", "/wondergate/drama-trailers")).status).toBe(401);
+
+    const drama_trailer_id = "wondergate-content-parent";
+    await createContentParent(drama_trailer_id);
+    for (const language of ["th", "en"] as const) {
+      const response = await responseBody(await send("tools/call", {
+        name: "create_drama_content", arguments: { drama_content: contentPayload(drama_trailer_id, language) },
+      }, grant.headers));
+      expect(response.result.isError).toBe(false);
+    }
+    const bilingual = (await responseBody(await send("tools/call", {
+      name: "get_bilingual_drama_content", arguments: { drama_trailer_id },
+    }, grant.headers))).result.structuredContent;
+    expect(bilingual.data.complete).toBe(true);
+    expect(bilingual).toEqual(await (await api(`/v1/drama/contents/${drama_trailer_id}`)).json());
   });
 });
 
