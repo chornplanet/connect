@@ -34,16 +34,18 @@ describe("Connect schema migrations", () => {
     }));
 
     const migrations = await env.DB.prepare(
-      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?) ORDER BY name",
+      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?) ORDER BY name",
     ).bind(
       "0017_google_indexing.sql",
       "0018_remove_google_indexing.sql",
       "0019_drama_trailer_parent_ep.sql",
+      "0020_drama_trailer_self_parent_episodes.sql",
     ).all();
     expect(migrations.results).toEqual([
       { name: "0017_google_indexing.sql" },
       { name: "0018_remove_google_indexing.sql" },
       { name: "0019_drama_trailer_parent_ep.sql" },
+      { name: "0020_drama_trailer_self_parent_episodes.sql" },
     ]);
     expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });

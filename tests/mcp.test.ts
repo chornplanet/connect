@@ -647,6 +647,8 @@ describe("People MCP", () => {
     expect(created.data).toMatchObject({
       drama_trailer: {
         ...drama_trailer,
+        parent_id: drama_trailer.drama_trailer_id,
+        ep: 1,
         is_cdn_data: false,
         is_asset_image: false,
         is_asset_video: false,
@@ -690,7 +692,13 @@ describe("People MCP", () => {
       drama_trailer: { ...drama_trailer, drama_trailer_id: "mcp-drama-child", parent_id: drama_trailer_id },
     });
     expect(child.result.structuredContent.data.drama_trailer).toMatchObject({
-      parent_id: drama_trailer_id, ep: 1,
+      parent_id: drama_trailer_id, ep: 2,
+    });
+    const secondChild = await call("create_drama_trailer", {
+      drama_trailer: { ...drama_trailer, drama_trailer_id: "mcp-drama-child-two", parent_id: drama_trailer_id },
+    });
+    expect(secondChild.result.structuredContent.data.drama_trailer).toMatchObject({
+      parent_id: drama_trailer_id, ep: 3,
     });
     const restStats = await (await api("/api/drama/trailers/statistics")).json();
     expect((await call("get_drama_trailer_statistics", {}, dot)).result.structuredContent).toEqual(restStats);

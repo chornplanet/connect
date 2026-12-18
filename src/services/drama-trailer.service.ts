@@ -104,7 +104,7 @@ function invalidSong() {
 }
 
 function invalidParent() {
-  return new ApiError(400, "INVALID_PARENT_TRAILER", "parent_id must reference an existing active Drama Trailer other than this one.");
+  return new ApiError(400, "INVALID_PARENT_TRAILER", "parent_id must reference an existing active Drama Trailer, or this trailer's own drama_trailer_id for a root trailer.");
 }
 
 function handleWriteError(error: unknown): never {
@@ -132,8 +132,7 @@ async function validateSong(db: D1Database, songId: string | null) {
 }
 
 async function validateParent(db: D1Database, trailer: DramaTrailerInput) {
-  if (trailer.parent_id === null) return;
-  if (trailer.parent_id === trailer.drama_trailer_id) throw invalidParent();
+  if (trailer.parent_id === null || trailer.parent_id === trailer.drama_trailer_id) return;
   const parent = await db.prepare(
     "SELECT 1 FROM drama_trailers WHERE drama_trailer_id = ? AND deleted_at IS NULL",
   ).bind(trailer.parent_id).first();
@@ -182,30 +181,43 @@ export async function createDramaTrailer(db: D1Database, trailer: DramaTrailerIn
   await validateSong(db, trailer.soundtrack.song_id);
   await validateParent(db, trailer);
   const now = nowIso();
-  const stored = columns(trailer);
+  const normalized: DramaTrailer = {
+    ...trailer,
+    parent_id: trailer.parent_id ?? trailer.drama_trailer_id,
+    ep: 1,
+  };
+  const stored = columns(normalized);
   const keys = Object.keys(stored);
   try {
     const [, , , result] = await db.batch<Row>([
       db.prepare(
         `INSERT INTO drama_trailers (drama_trailer_id, ${keys.join(", ")}, parent_id, ep, created_at, updated_at)
          SELECT ?, ${keys.map(() => "?").join(", ")}, ?,
-           CASE WHEN ? IS NULL THEN 1
-             ELSE COALESCE((SELECT MAX(ep) FROM drama_trailers WHERE parent_id = ?), 0) + 1
+           CASE WHEN ? = ? THEN 1
+             ELSE COALESCE((
+               SELECT MAX(ep) FROM drama_trailers WHERE parent_id = ? OR drama_trailer_id = ?
+             ), 0) + 1
            END,
            ?, ?`,
       ).bind(
         trailer.drama_trailer_id,
         ...Object.values(stored),
-        trailer.parent_id,
-        trailer.parent_id, trailer.parent_id,
+        normalized.parent_id,
+        normalized.parent_id, normalized.drama_trailer_id,
+        normalized.parent_id, normalized.parent_id,
         now, now,
       ),
-      insertCast(db, trailer),
-      audit(db, "create", trailer, now, null, null),
+      insertCast(db, normalized),
+      audit(db, "create", normalized, now, null, null),
       selectTrailer(db, trailer.drama_trailer_id),
     ]);
     return fromRow(result.results[0]);
   } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      const existing = await db.prepare("SELECT 1 FROM drama_trailers WHERE drama_trailer_id = ?")
+        .bind(trailer.drama_trailer_id).first();
+      if (existing) throw duplicateId();
+    }
     handleWriteError(error);
   }
 }
@@ -229,7 +241,7 @@ export async function changeDramaTrailer(
   if (!merged.success) {
     throw new ApiError(400, "VALIDATION_ERROR", "Trailer validation failed.", zodErrorDetails(merged.error));
   }
-  const next: DramaTrailer = { ...merged.data, ep: previousEpisode };
+  const next: DramaTrailer = { ...merged.data, parent_id: previous.parent_id, ep: previousEpisode };
   if (operation !== "delete") await validateSong(db, next.soundtrack.song_id);
   const now = nowIso();
   const activeGuard = "drama_trailer_id = ? AND version = ? AND deleted_at IS NULL";

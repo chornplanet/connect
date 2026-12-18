@@ -72,10 +72,10 @@ const flags = {
   is_web: z.boolean().default(false),
 };
 const parentId = dramaTrailerIdSchema.nullable().describe(
-  "Optional immutable parent Drama Trailer ID. Must reference an existing, non-deleted trailer other than this one; null for a root trailer.",
+  "Optional immutable parent Drama Trailer ID. Must reference an existing, non-deleted trailer; omit, send null, or send this trailer's own ID for a root trailer.",
 );
 const episode = z.number().int().positive().describe(
-  "Read-only episode assigned by Connect: 1 for root trailers, otherwise the highest episode among all trailers sharing parent_id (including soft-deleted trailers) plus 1.",
+  "Read-only episode assigned by Connect: 1 for root trailers (including self-parented trailers), otherwise the highest episode among the parent trailer and all trailers sharing parent_id (including soft-deleted trailers) plus 1.",
 );
 export const dramaTrailerIdInput = z.strictObject({ drama_trailer_id: dramaTrailerIdSchema });
 export const dramaTrailerInput = fields.extend({
@@ -96,7 +96,9 @@ export const dramaTrailerPatch = fields.partial().extend({
 export const dramaTrailerRecord = z.strictObject({
   drama_trailer: fields.extend({
     ...dramaTrailerIdInput.shape,
-    parent_id: parentId,
+    parent_id: dramaTrailerIdSchema.describe(
+      "Immutable parent Drama Trailer ID. Root trailers use their own drama_trailer_id.",
+    ),
     ep: episode,
     id: z.number().int().positive().describe("Numeric ID assigned by D1."),
     data_path: z.strictObject({ th: z.string(), en: z.string(), story: z.string(), image: z.string(), video: z.string() })
@@ -150,7 +152,7 @@ export const dramaTrailerMcpFilters = {
 };
 
 export type DramaTrailerInput = z.infer<typeof dramaTrailerInput>;
-export type DramaTrailer = DramaTrailerInput & { ep: number };
+export type DramaTrailer = Omit<DramaTrailerInput, "parent_id"> & { parent_id: string; ep: number };
 export type DramaTrailerPatch = z.infer<typeof dramaTrailerPatch>;
 export type DramaTrailerList = z.infer<typeof dramaTrailerList>;
 export type DramaTrailerSearch = z.infer<typeof dramaTrailerSearch>;
