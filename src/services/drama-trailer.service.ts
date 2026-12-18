@@ -4,6 +4,7 @@ import { normalizeNameKey } from "../lib/name-key";
 import {
   dramaTrailerInput,
   type DramaTrailer,
+  type DramaTrailerInput,
   type DramaTrailerList,
   type DramaTrailerPatch,
   type DramaTrailerSearch,
@@ -23,7 +24,7 @@ type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<
   deleted_at: string | null;
 };
 
-const selected = `t.id, t.drama_trailer_id, t.title_th, t.title_en, t.year, t.month, t.original_news_source,
+const selected = `t.id, t.drama_trailer_id, t.parent_id, t.ep, t.title_th, t.title_en, t.year, t.month, t.original_news_source,
   t.category, t.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
   t.soundtrack, t.status, t.is_youtube, t.is_tiktok, t.is_web, t.is_cdn_data,
   t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_created_webp_open_graph,
@@ -60,10 +61,10 @@ function searchKey(value: string) {
   return normalizeNameKey(value, "");
 }
 
-function columns(trailer: DramaTrailer) {
+function columns(trailer: DramaTrailerInput & { ep?: number }) {
   const {
     title_th, title_en, original_news_source, category, sub_category, inspiration, plot,
-    drama_trailer_id, people_id: _cast, ...fields
+    drama_trailer_id, people_id: _cast, parent_id: _parent, ep: _ep, ...fields
   } = trailer;
   return {
     ...fields, title_th, title_en, category, sub_category, inspiration, plot,
@@ -102,12 +103,17 @@ function invalidSong() {
   return new ApiError(400, "INVALID_SONG", "soundtrack.song_id must reference an active song.");
 }
 
+function invalidParent() {
+  return new ApiError(400, "INVALID_PARENT_TRAILER", "parent_id must reference an existing active Drama Trailer other than this one.");
+}
+
 function handleWriteError(error: unknown): never {
   const message = errorText(error);
   if (message.includes("DRAMA_CAST_INELIGIBLE")) {
     throw new ApiError(400, "INVALID_DRAMA_CAST", "Each people_id must reference an active person assigned to Drama.");
   }
   if (message.includes("DRAMA_SONG_INACTIVE")) throw invalidSong();
+  if (message.includes("DRAMA_PARENT_INACTIVE")) throw invalidParent();
   if (message.includes("DRAMA_LEAD_ROLE_REQUIRED")) {
     throw new ApiError(400, "INVALID_LEAD_CHARACTER_ROLE", "lead_character_role must include Thai and English text.");
   }
@@ -125,6 +131,15 @@ async function validateSong(db: D1Database, songId: string | null) {
   }
 }
 
+async function validateParent(db: D1Database, trailer: DramaTrailerInput) {
+  if (trailer.parent_id === null) return;
+  if (trailer.parent_id === trailer.drama_trailer_id) throw invalidParent();
+  const parent = await db.prepare(
+    "SELECT 1 FROM drama_trailers WHERE drama_trailer_id = ? AND deleted_at IS NULL",
+  ).bind(trailer.parent_id).first();
+  if (!parent) throw invalidParent();
+}
+
 export async function getDramaTrailer(db: D1Database, id: string, includeDeleted = false) {
   const row = await selectTrailer(db, id).first<Row>();
   if (!row || (!includeDeleted && row.deleted_at !== null)) throw notFound();
@@ -137,7 +152,7 @@ export async function checkDuplicateDramaTrailer(db: D1Database, id: string) {
   return { drama_trailer_id: id, duplicate: found !== null, ...(found && { conflict: { code, message } }) };
 }
 
-function insertCast(db: D1Database, trailer: DramaTrailer, expectedVersion?: number) {
+function insertCast(db: D1Database, trailer: DramaTrailerInput, expectedVersion?: number) {
   const guard = expectedVersion === undefined ? "" : "AND version = ? AND deleted_at IS NULL";
   return db.prepare(
     `INSERT INTO drama_trailer_people (drama_trailer_id, people_id, position)
@@ -148,29 +163,43 @@ function insertCast(db: D1Database, trailer: DramaTrailer, expectedVersion?: num
 }
 
 function audit(
-  db: D1Database, operation: Operation, trailer: DramaTrailer, timestamp: string,
+  db: D1Database, operation: Operation, trailer: DramaTrailerInput | DramaTrailer, timestamp: string,
   previous: Trailer | null, changedFields: string[] | null,
 ) {
   const guard = operation === "create" ? "" : "AND changes() = 1";
   return db.prepare(
     `INSERT INTO drama_trailer_change_log
        (drama_trailer_id, operation, version, snapshot, previous_snapshot, changed_fields, created_at)
-     SELECT drama_trailer_id, ?, version, json_set(?, '$.id', id, '$.data_path', json(data_path)), ?, ?, ?
+     SELECT drama_trailer_id, ?, version,
+       json_set(?, '$.id', id, '$.data_path', json(data_path), '$.ep', ep),
+       ?, ?, ?
      FROM drama_trailers WHERE drama_trailer_id = ? ${guard}`,
   ).bind(operation, JSON.stringify(trailer), previous && JSON.stringify(previous),
     changedFields && JSON.stringify(changedFields), timestamp, trailer.drama_trailer_id);
 }
 
-export async function createDramaTrailer(db: D1Database, trailer: DramaTrailer) {
+export async function createDramaTrailer(db: D1Database, trailer: DramaTrailerInput) {
   await validateSong(db, trailer.soundtrack.song_id);
+  await validateParent(db, trailer);
   const now = nowIso();
   const stored = columns(trailer);
+  const keys = Object.keys(stored);
   try {
     const [, , , result] = await db.batch<Row>([
       db.prepare(
-        `INSERT INTO drama_trailers (drama_trailer_id, ${Object.keys(stored).join(", ")}, created_at, updated_at)
-         VALUES (${Array(Object.keys(stored).length + 3).fill("?").join(", ")})`,
-      ).bind(trailer.drama_trailer_id, ...Object.values(stored), now, now),
+        `INSERT INTO drama_trailers (drama_trailer_id, ${keys.join(", ")}, parent_id, ep, created_at, updated_at)
+         SELECT ?, ${keys.map(() => "?").join(", ")}, ?,
+           CASE WHEN ? IS NULL THEN 1
+             ELSE COALESCE((SELECT MAX(ep) FROM drama_trailers WHERE parent_id = ?), 0) + 1
+           END,
+           ?, ?`,
+      ).bind(
+        trailer.drama_trailer_id,
+        ...Object.values(stored),
+        trailer.parent_id,
+        trailer.parent_id, trailer.parent_id,
+        now, now,
+      ),
       insertCast(db, trailer),
       audit(db, "create", trailer, now, null, null),
       selectTrailer(db, trailer.drama_trailer_id),
@@ -195,12 +224,12 @@ export async function changeDramaTrailer(
 
   const { id: _id, data_path: _dataPath, is_cdn_data: _cdnData,
     is_asset_image: _imageReady, is_asset_video: _videoReady,
-    is_base_png: _basePng, is_created_webp_open_graph: _webpReady, ...current } = previous;
+    is_base_png: _basePng, is_created_webp_open_graph: _webpReady, ep: previousEpisode, ...current } = previous;
   const merged = dramaTrailerInput.safeParse(operation === "update" ? { ...current, ...change.patch } : current);
   if (!merged.success) {
     throw new ApiError(400, "VALIDATION_ERROR", "Trailer validation failed.", zodErrorDetails(merged.error));
   }
-  const next = merged.data;
+  const next: DramaTrailer = { ...merged.data, ep: previousEpisode };
   if (operation !== "delete") await validateSong(db, next.soundtrack.song_id);
   const now = nowIso();
   const activeGuard = "drama_trailer_id = ? AND version = ? AND deleted_at IS NULL";
@@ -234,7 +263,7 @@ export async function changeDramaTrailer(
     ? (Object.keys(change.patch) as (keyof DramaTrailerPatch)[])
       .filter((field) => JSON.stringify(current[field]) !== JSON.stringify(next[field]))
     : ["deleted_at"];
-  statements.push(audit(db, operation, next, now, { ...current, id: _id, data_path: _dataPath }, changedFields), selectTrailer(db, id));
+  statements.push(audit(db, operation, next, now, { ...current, ep: previousEpisode, id: _id, data_path: _dataPath }, changedFields), selectTrailer(db, id));
 
   try {
     const results = await db.batch<Row>(statements);

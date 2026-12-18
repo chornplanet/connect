@@ -47,7 +47,7 @@ curl -H "Authorization: Bearer $API_TOKEN" \
 
 ## Authentication
 
-Every `/v1/*` endpoint, `/google-indexing/v1/*` endpoint, and Drama Trailer REST endpoint requires:
+Every `/v1/*` endpoint and Drama Trailer REST endpoint requires:
 
 ```http
 Authorization: Bearer <API_TOKEN>
@@ -678,7 +678,17 @@ the field describes that character's role or occupation in this story and
 is independent of Population `role`. Send `{"th":"ไรเดอร์ส่งอาหาร","en":"Food Delivery Rider"}`:
 both values are trimmed, nonblank strings of up to 200 characters.
 
-Send the trailer object directly on REST create, omitting `id` and `meta`.
+Migration `0019_drama_trailer_parent_ep.sql` adds immutable nullable
+`parent_id` and read-only `ep`. Existing trailers start as roots with
+`parent_id: null` and `ep: 1`. On create, omit `parent_id` or send `null` for
+a root trailer; otherwise `parent_id` must reference an existing, non-deleted
+Drama Trailer other than the new trailer. Root trailers receive `ep: 1`.
+Trailers with a `parent_id` receive the highest `ep` among all trailers with
+that same `parent_id` (including soft-deleted trailers) plus 1, so the first
+child receives `ep: 1`. `parent_id` and `ep` cannot be changed by PATCH or
+MCP update, and clients cannot supply `ep`.
+
+Send the trailer object directly on REST create, omitting `id`, `ep`, and `meta`.
 Single-record REST and MCP responses use `{ data: { drama_trailer, meta } }`,
 with the assigned numeric `id` inside `drama_trailer` and `version`,
 `created_at`, `updated_at`, and `deleted_at` inside `meta`. The production
@@ -708,7 +718,7 @@ publication flags are returned as native objects, arrays, and booleans.
 Creates require `drama_trailer_id`, `title_th`, `title_en`, `year`, `month`,
 `original_news_source`, `people_id`, `lead_character_role`, `category`, `sub_category`, `genre`,
 `inspiration`, `plot`, `storyboard`, `concluding_remarks`, `soundtrack`, and
-`status`. `category` and `sub_category` are nonblank labels, with no enum or
+`status`; `parent_id` is optional. `category` and `sub_category` are nonblank labels, with no enum or
 default. `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
 a song's `duration_seconds` does not describe the trailer. Derive
 `scene_count` from `storyboard.length`. A trailer has no `publication`
@@ -757,7 +767,8 @@ the first cast member. Missing versions return
 `428 PRECONDITION_REQUIRED`; stale versions return `409 VERSION_CONFLICT` with
 `details.current_version`. Re-read and review before retrying. Ineligible cast
 or unavailable songs return `400 INVALID_DRAMA_CAST` or `400 INVALID_SONG`.
-A missing role or invalid translation is a validation error; the D1
+A missing, deleted, or self-referencing parent returns
+`400 INVALID_PARENT_TRAILER`. A missing role or invalid translation is a validation error; the D1
 required-role guard reports `400 INVALID_LEAD_CHARACTER_ROLE`.
 Duplicate IDs return `409 DUPLICATE_DRAMA_TRAILER_ID`; restoring an already
 active trailer returns `409 DRAMA_TRAILER_NOT_DELETED`.
@@ -1361,12 +1372,6 @@ for language in en th; do
 done
 curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" "$base/the-world-of-drama"
 ```
-
-## Google Indexing
-
-The `google_indexing` D1 table stores one Search Console issue per reason and snapshot date. Use `/google-indexing/v1/records` to list and create records, or `/google-indexing/v1/records/{id}` to read, replace, or delete a record. Lists support `latest_status_date`, `limit`, and `after_id` pagination.
-
-`PUT /google-indexing/v1/snapshots/{date}` atomically upserts up to 50 reviewed rows for one ISO date. Retrying preserves existing record IDs. Other snapshots and omitted reasons are preserved. See [the OpenAPI spec](openapi.yaml) for the request and response formats.
 
 ## People migrations
 

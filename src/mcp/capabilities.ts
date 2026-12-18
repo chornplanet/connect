@@ -74,6 +74,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
         is_cdn_data: "True after Connect verifies both active language documents and all three derived R2 objects. It does not check the referenced media files.",
         asset_readiness: "is_asset_image and is_asset_video are read-only. Refresh them through the authenticated trailer asset-readiness REST endpoint.",
         image_generation: "is_base_png and is_created_webp_open_graph are read-only. Connect REST verifies manually uploaded variants and can remove base PNGs after verification.",
+        episodes: "parent_id is accepted only on create and must reference an existing active Drama Trailer other than the new trailer; omit it or send null for a root trailer. ep is read-only: root trailers receive 1, and a child receives the highest ep among all trailers sharing its parent_id (including soft-deleted trailers) plus 1. Both parent_id and ep are immutable after create.",
         examples: [
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },
@@ -122,6 +123,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
         INVALID_DRAMA_CAST: "Check each person with get_person on a People connector if unavailable here. Use only active Drama People IDs.",
         INVALID_LEAD_CHARACTER_ROLE: "Provide nonblank Thai and English story roles for the first cast member.",
         INVALID_SONG: "Verify the song with get_song on a Music connector if unavailable here. Use only an active song.",
+        INVALID_PARENT_TRAILER: "Verify parent_id references an existing active Drama Trailer other than the trailer being created. parent_id cannot be changed after create.",
         DRAMA_TRAILER_NOT_DELETED: "Read the active trailer rather than retrying restore.",
       } : {}),
     },

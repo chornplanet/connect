@@ -71,22 +71,33 @@ const flags = {
   is_tiktok: z.boolean().default(false),
   is_web: z.boolean().default(false),
 };
+const parentId = dramaTrailerIdSchema.nullable().describe(
+  "Optional immutable parent Drama Trailer ID. Must reference an existing, non-deleted trailer other than this one; null for a root trailer.",
+);
+const episode = z.number().int().positive().describe(
+  "Read-only episode assigned by Connect: 1 for root trailers, otherwise the highest episode among all trailers sharing parent_id (including soft-deleted trailers) plus 1.",
+);
 export const dramaTrailerIdInput = z.strictObject({ drama_trailer_id: dramaTrailerIdSchema });
-export const dramaTrailerInput = fields.extend({ ...dramaTrailerIdInput.shape, ...flags })
-  .refine(({ storyboard, soundtrack }) => soundtrack.matching_lyrics.every(({ image_numbers }) =>
-    image_numbers.every((number) => number <= storyboard.length)), {
-    path: ["soundtrack", "matching_lyrics"], message: "Every lyric image number must refer to a storyboard scene",
-  });
+export const dramaTrailerInput = fields.extend({
+  ...dramaTrailerIdInput.shape,
+  parent_id: parentId.default(null),
+  ...flags,
+}).refine(({ storyboard, soundtrack }) => soundtrack.matching_lyrics.every(({ image_numbers }) =>
+  image_numbers.every((number) => number <= storyboard.length)), {
+  path: ["soundtrack", "matching_lyrics"], message: "Every lyric image number must refer to a storyboard scene",
+});
 export const dramaTrailerPatch = fields.partial().extend({
   is_youtube: z.boolean().optional(),
   is_tiktok: z.boolean().optional(),
   is_web: z.boolean().optional(),
 }).refine((value) => Object.keys(value).length > 0, "At least one field is required")
-  .describe("Supply at least one field. Supplied nested objects and arrays replace their stored values.");
+  .describe("Supply at least one field. Supplied nested objects and arrays replace their stored values. parent_id and ep are immutable.");
 
 export const dramaTrailerRecord = z.strictObject({
   drama_trailer: fields.extend({
     ...dramaTrailerIdInput.shape,
+    parent_id: parentId,
+    ep: episode,
     id: z.number().int().positive().describe("Numeric ID assigned by D1."),
     data_path: z.strictObject({ th: z.string(), en: z.string(), story: z.string(), image: z.string(), video: z.string() })
       .describe("Read-only R2 destinations based on the trailer year plus 543."),
@@ -138,7 +149,8 @@ export const dramaTrailerMcpFilters = {
   is_web: z.boolean().optional(),
 };
 
-export type DramaTrailer = z.infer<typeof dramaTrailerInput>;
+export type DramaTrailerInput = z.infer<typeof dramaTrailerInput>;
+export type DramaTrailer = DramaTrailerInput & { ep: number };
 export type DramaTrailerPatch = z.infer<typeof dramaTrailerPatch>;
 export type DramaTrailerList = z.infer<typeof dramaTrailerList>;
 export type DramaTrailerSearch = z.infer<typeof dramaTrailerSearch>;

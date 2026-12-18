@@ -37,6 +37,8 @@ describe("Drama Trailers", () => {
     const record = await created.json<{ data: { drama_trailer: typeof trailer & { id: number }; meta: { version: number } } }>();
     expect(record.data.drama_trailer).toEqual({
       ...trailer,
+      parent_id: null,
+      ep: 1,
       id: expect.any(Number),
       is_cdn_data: false,
       is_asset_image: false,
@@ -72,6 +74,93 @@ describe("Drama Trailers", () => {
     expect(await (await api(`${base}/search?q=after&is_tiktok=false`)).json()).toMatchObject({ data: [] });
     expect(await (await api("/v1/people/changes")).json()).toEqual(peopleBefore);
     expect(await (await api("/v1/songs/statistics")).json()).toEqual(songsBefore);
+  });
+
+  it("assigns immutable server-side episodes per parent and retains them in audit history", async () => {
+    const create = (drama_trailer_id: string, fields: object = {}) => api(base, jsonBody({
+      ...trailer, drama_trailer_id, status: "draft", soundtrack: unselected,
+      is_youtube: false, is_tiktok: false, is_web: false, ...fields,
+    }));
+    const read = async (response: Response) => (await response.json<{
+      data: { drama_trailer: { parent_id: string | null; ep: number } };
+    }>()).data.drama_trailer;
+
+    const implicitRoot = await create("episode-root-implicit");
+    expect(implicitRoot.status).toBe(201);
+    expect(await read(implicitRoot)).toMatchObject({ parent_id: null, ep: 1 });
+    const explicitRoot = await create("episode-root-explicit", { parent_id: null });
+    expect(explicitRoot.status).toBe(201);
+    expect(await read(explicitRoot)).toMatchObject({ parent_id: null, ep: 1 });
+
+    for (const id of ["episode-parent-a", "episode-parent-b", "episode-parent-c"]) {
+      expect((await create(id)).status).toBe(201);
+    }
+    const first = await create("episode-child-a-one", { parent_id: "episode-parent-a" });
+    expect(await read(first)).toMatchObject({ parent_id: "episode-parent-a", ep: 1 });
+    const second = await create("episode-child-a-two", { parent_id: "episode-parent-a" });
+    expect(await read(second)).toMatchObject({ parent_id: "episode-parent-a", ep: 2 });
+    const otherParent = await create("episode-child-b-one", { parent_id: "episode-parent-b" });
+    expect(await read(otherParent)).toMatchObject({ parent_id: "episode-parent-b", ep: 1 });
+
+    const concurrent = await Promise.all([
+      create("episode-child-c-one", { parent_id: "episode-parent-c" }),
+      create("episode-child-c-two", { parent_id: "episode-parent-c" }),
+    ]);
+    expect(concurrent.map(({ status }) => status)).toEqual([201, 201]);
+    expect((await Promise.all(concurrent.map(read))).map(({ ep }) => ep).sort()).toEqual([1, 2]);
+
+    expect((await api(`${base}/episode-child-a-two?version=1`, { method: "DELETE" })).status).toBe(200);
+    const third = await create("episode-child-a-three", { parent_id: "episode-parent-a" });
+    expect(await read(third)).toMatchObject({ parent_id: "episode-parent-a", ep: 3 });
+    expect(await (await api(`${base}/episode-child-a-two?include_deleted=true`)).json())
+      .toMatchObject({ data: { drama_trailer: { parent_id: "episode-parent-a", ep: 2 } } });
+    expect(await (await api(`${base}/search?q=episode-child-a-three&limit=100`)).json())
+      .toMatchObject({ data: [{ drama_trailer: { parent_id: "episode-parent-a", ep: 3 } }] });
+
+    for (const invalid of [{ parent_id: "episode-parent-b" }, { parent_id: null }, { ep: 99 }]) {
+      expect((await patch(`${base}/episode-child-a-one`, 1, invalid)).status).toBe(400);
+    }
+    const updated = await patch(`${base}/episode-child-a-one`, 1, { status: "produced" });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({
+      data: { drama_trailer: { parent_id: "episode-parent-a", ep: 1 }, meta: { version: 2 } },
+    });
+    const log = await env.DB.prepare(`SELECT snapshot, previous_snapshot FROM drama_trailer_change_log
+      WHERE drama_trailer_id = ? ORDER BY version`).bind("episode-child-a-one").all<{
+      snapshot: string; previous_snapshot: string | null;
+    }>();
+    expect(log.results).toHaveLength(2);
+    expect(JSON.parse(log.results[0].snapshot)).toMatchObject({ parent_id: "episode-parent-a", ep: 1 });
+    expect(JSON.parse(log.results[1].snapshot)).toMatchObject({ parent_id: "episode-parent-a", ep: 1 });
+    expect(JSON.parse(log.results[1].previous_snapshot!)).toMatchObject({ parent_id: "episode-parent-a", ep: 1 });
+    await expect(env.DB.prepare("UPDATE drama_trailers SET ep = 2 WHERE drama_trailer_id = ?")
+      .bind("episode-child-a-one").run()).rejects.toThrow(/DRAMA_EPISODE_IMMUTABLE/);
+    await expect(env.DB.prepare("UPDATE drama_trailers SET parent_id = NULL WHERE drama_trailer_id = ?")
+      .bind("episode-child-a-one").run()).rejects.toThrow(/DRAMA_EPISODE_IMMUTABLE/);
+  });
+
+  it("rejects missing, deleted, and self-referencing parents", async () => {
+    const create = (drama_trailer_id: string, parent_id: string) => api(base, jsonBody({
+      ...trailer, drama_trailer_id, status: "draft", soundtrack: unselected,
+      is_youtube: false, is_tiktok: false, is_web: false, parent_id,
+    }));
+    for (const [id, parent] of [
+      ["episode-missing-parent-child", "episode-no-such-parent"],
+      ["episode-self-parent", "episode-self-parent"],
+    ]) {
+      const response = await create(id, parent);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: "INVALID_PARENT_TRAILER" } });
+      expect((await api(`${base}/${id}`)).status).toBe(404);
+    }
+    expect((await api(base, jsonBody({
+      ...trailer, drama_trailer_id: "episode-deleted-parent", status: "draft", soundtrack: unselected,
+      is_youtube: false, is_tiktok: false, is_web: false,
+    }))).status).toBe(201);
+    expect((await api(`${base}/episode-deleted-parent?version=1`, { method: "DELETE" })).status).toBe(200);
+    const response = await create("episode-deleted-parent-child", "episode-deleted-parent");
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "INVALID_PARENT_TRAILER" } });
   });
 
   it("keeps flags independent, replaces cast atomically, and enforces consistent versions and statistics", async () => {
@@ -150,6 +239,9 @@ describe("Drama Trailers", () => {
     { soundtrack: { ...trailer.soundtrack, song_id: "missing-song" } },
     { soundtrack: { ...trailer.soundtrack, song_id: null } },
     { soundtrack: { ...trailer.soundtrack, matching_lyrics: [{ section: "outro", image_numbers: [11], lyrics: "test" }] } },
+    { ep: 1 },
+    { parent_id: 7 },
+    { parent_id: "Invalid ID" },
   ])("rejects invalid create fields %j", async (fields) => {
     expect((await api(base, jsonBody({ ...trailer, drama_trailer_id: "invalid-drama", ...fields }))).status).toBe(400);
     expect((await api(`${base}/invalid-drama`)).status).toBe(404);

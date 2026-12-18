@@ -265,10 +265,10 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     false, dramaDuplicateResult);
   dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
     z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
-  dramaTrailer("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast and an optional catalog song.",
+  dramaTrailer("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast, an optional active parent_id, and an optional catalog song. Connect assigns read-only ep.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),
     async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
-  dramaTrailer("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying.",
+  dramaTrailer("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying. parent_id and ep cannot be changed.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch })),
     }), true, dramaResult);

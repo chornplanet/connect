@@ -3,12 +3,12 @@ info:
   title: Chorn Planet Connect API
   version: 3.0.0
   description: |
-    Cloudflare D1 is the source of truth for People, Songs, Drama Trailers, Google indexing snapshots, and the Drama Pages registry.
+    Cloudflare D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
     Cloudflare R2 is the source of truth for Drama Page and Drama Contents JSON and stores
     the generated siblings story.txt, image.json, and video.json. Both storage systems support guarded
     writes and soft deletes for source records.
 
-    All `/v1/*`, `/google-indexing/v1/*`, and Drama Trailer endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
+    All `/v1/*` and Drama Trailer REST endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
     Responses are not cacheable.
 servers:
   - url: http://127.0.0.1:8787
@@ -23,18 +23,8 @@ tags:
   - name: Drama Trailers
   - name: Drama Contents
   - name: Drama Pages
-  - name: Google Indexing
 components:
   responses:
-    GoogleIndexingRecordResult:
-      description: Saved Google indexing record.
-      content:
-        application/json:
-          schema:
-            type: object
-            required: [data]
-            properties:
-              data: { $ref: "#/components/schemas/GoogleIndexingRecord" }
     DramaTrailerResult:
       description: Drama Trailer and its record metadata.
       headers: &dramaTrailerHeaders
@@ -134,29 +124,6 @@ components:
         type: integer
         minimum: 1
   schemas:
-    GoogleIndexingIssue:
-      type: object
-      required: [reason, source, validation, trend, pages]
-      properties:
-        reason: { type: string, minLength: 1, maxLength: 200 }
-        source: { type: string, minLength: 1, maxLength: 80 }
-        validation: { type: string, minLength: 1, maxLength: 80 }
-        trend: { type: string, enum: [up, down, flat, unknown] }
-        pages: { type: integer, minimum: 0, maximum: 9007199254740991 }
-    GoogleIndexingRecordInput:
-      allOf:
-        - $ref: "#/components/schemas/GoogleIndexingIssue"
-        - type: object
-          required: [latest_status_date]
-          properties:
-            latest_status_date: { type: string, format: date }
-    GoogleIndexingRecord:
-      allOf:
-        - $ref: "#/components/schemas/GoogleIndexingRecordInput"
-        - type: object
-          required: [id]
-          properties:
-            id: { type: integer, minimum: 1 }
     DramaPageId:
       type: string
       minLength: 3
@@ -363,7 +330,7 @@ components:
       type: object
       minProperties: 1
       additionalProperties: false
-      description: Supplied objects and arrays replace their current values.
+      description: Supplied objects and arrays replace their current values. parent_id is immutable and ep is read-only; neither can be patched.
       properties: &dramaTrailerFields
         title_th: { type: string, minLength: 1, maxLength: 300 }
         title_en: { type: string, minLength: 1, maxLength: 300 }
@@ -402,6 +369,13 @@ components:
       properties:
         <<: *dramaTrailerFields
         drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+        parent_id:
+          type: string
+          nullable: true
+          minLength: 3
+          maxLength: 120
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          description: Optional existing active Drama Trailer ID other than this trailer. Omit or send null for a root trailer; immutable after create.
         is_youtube: { type: boolean, default: false }
         is_tiktok: { type: boolean, default: false }
         is_web: { type: boolean, default: false }
@@ -414,9 +388,15 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph, is_youtube, is_tiktok, is_web]
+            - required: [parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph, is_youtube, is_tiktok, is_web]
           properties:
             <<: *dramaTrailerFields
+            parent_id: { type: string, nullable: true, description: Immutable parent Drama Trailer ID, or null for a root trailer. }
+            ep:
+              type: integer
+              minimum: 1
+              readOnly: true
+              description: "Server-assigned episode: 1 for root trailers, otherwise the highest ep among trailers sharing parent_id (including soft-deleted trailers) plus 1."
             id: { type: integer, minimum: 1, readOnly: true }
             is_cdn_data: { type: boolean, readOnly: true, description: "Connect has verified both active languages and three derived R2 objects. Does not indicate actual media availability." }
             is_asset_image: { type: boolean, readOnly: true, description: All required image manifest sources were verified in the asset bucket. Base PNGs marked is_remove are excluded. }
@@ -1238,118 +1218,6 @@ components:
           type: boolean
           description: True when the outcome was already recorded for this operation ID.
 paths:
-  /google-indexing/v1/records:
-    get:
-      tags: [Google Indexing]
-      summary: List indexing records by increasing ID
-      parameters:
-        - name: latest_status_date
-          in: query
-          schema: { type: string, format: date }
-        - name: after_id
-          in: query
-          schema: { type: integer, minimum: 1 }
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
-      responses:
-        "200":
-          description: A page of records. Pass next_after_id as after_id to read the next page.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data, next_after_id]
-                properties:
-                  data:
-                    type: array
-                    items: { $ref: "#/components/schemas/GoogleIndexingRecord" }
-                  next_after_id: { type: integer, nullable: true }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-    post:
-      tags: [Google Indexing]
-      summary: Create a record for a reason and snapshot date
-      requestBody: &googleIndexingRecordBody
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/GoogleIndexingRecordInput" }
-      responses:
-        "201": { $ref: "#/components/responses/GoogleIndexingRecordResult" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-  /google-indexing/v1/records/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: { type: integer, minimum: 1 }
-    get:
-      tags: [Google Indexing]
-      summary: Get a record
-      responses:
-        "200": { $ref: "#/components/responses/GoogleIndexingRecordResult" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-    put:
-      tags: [Google Indexing]
-      summary: Replace a record by ID
-      requestBody: *googleIndexingRecordBody
-      responses:
-        "200": { $ref: "#/components/responses/GoogleIndexingRecordResult" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-    delete:
-      tags: [Google Indexing]
-      summary: Delete a record
-      responses:
-        "204": { description: Record deleted. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-  /google-indexing/v1/snapshots/{date}:
-    put:
-      tags: [Google Indexing]
-      summary: Atomically upsert the supplied issues for one snapshot date
-      description: Keeps the same record ID on retry. Issues omitted from the request are not deleted.
-      parameters:
-        - name: date
-          in: path
-          required: true
-          schema: { type: string, format: date }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [rows]
-              properties:
-                rows:
-                  type: array
-                  minItems: 1
-                  maxItems: 50
-                  description: Each row must use a distinct reason.
-                  items: { $ref: "#/components/schemas/GoogleIndexingIssue" }
-      responses:
-        "200":
-          description: The supplied issues after upsert.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data:
-                    type: array
-                    items: { $ref: "#/components/schemas/GoogleIndexingRecord" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
   /health:
     get:
       tags: [Health]
@@ -2161,7 +2029,7 @@ paths:
             schema: { $ref: "#/components/schemas/DramaTrailerCreate" }
       responses:
         "201":
-          description: Created trailer, including its D1-assigned ID.
+          description: Created trailer, including its D1-assigned ID and server-assigned episode.
           headers:
             <<: *dramaTrailerHeaders
             Location: { schema: { type: string } }

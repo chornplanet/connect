@@ -39,6 +39,18 @@ describe("health and authentication", () => {
     expect(body.error.code).toBe("NOT_FOUND");
   });
 
+  it("removes the retired Google Indexing routes", async () => {
+    for (const [path, method] of [
+      ["/google-indexing/v1/records", "GET"],
+      ["/google-indexing/v1/records/1", "PUT"],
+      ["/google-indexing/v1/snapshots/2026-12-18", "PUT"],
+    ] as const) {
+      const response = await api(path, { method });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+    }
+  });
+
   it("requires JSON content type for mutations", async () => {
     const response = await api("/v1/people", {
       method: "POST",

@@ -478,6 +478,11 @@ describe("People MCP", () => {
       });
       expect(drama.drama_contract.create.properties).not.toHaveProperty("publication");
       expect(drama.drama_contract.create.properties).not.toHaveProperty("tagline_th");
+      expect(drama.drama_contract.create.required).not.toContain("parent_id");
+      expect(drama.drama_contract.create.properties).toHaveProperty("parent_id");
+      expect(drama.drama_contract.create.properties).not.toHaveProperty("ep");
+      expect(drama.drama_contract.patch.properties).not.toHaveProperty("parent_id");
+      expect(drama.drama_contract.patch.properties).not.toHaveProperty("ep");
     }
   });
 
@@ -673,6 +678,20 @@ describe("People MCP", () => {
     expect((await call("delete_drama_trailer", { ...args, version: 2 })).result.structuredContent.data.meta.deleted_at).not.toBeNull();
     expect((await call("restore_drama_trailer", { ...args, version: 3 })).result.structuredContent.data.meta)
       .toMatchObject({ version: 4, deleted_at: null });
+    for (const patch of [{ parent_id: drama_trailer_id }, { ep: 2 }]) {
+      const rejectedPatch = await call("update_drama_trailer", { ...args, version: 4, patch });
+      expect(rejectedPatch.error ?? rejectedPatch.result?.isError).toBeTruthy();
+    }
+    const rejectedEpisode = await call("create_drama_trailer", {
+      drama_trailer: { ...drama_trailer, drama_trailer_id: "mcp-drama-ep", ep: 2 },
+    });
+    expect(rejectedEpisode.error ?? rejectedEpisode.result?.isError).toBeTruthy();
+    const child = await call("create_drama_trailer", {
+      drama_trailer: { ...drama_trailer, drama_trailer_id: "mcp-drama-child", parent_id: drama_trailer_id },
+    });
+    expect(child.result.structuredContent.data.drama_trailer).toMatchObject({
+      parent_id: drama_trailer_id, ep: 1,
+    });
     const restStats = await (await api("/api/drama/trailers/statistics")).json();
     expect((await call("get_drama_trailer_statistics", {}, dot)).result.structuredContent).toEqual(restStats);
   });
