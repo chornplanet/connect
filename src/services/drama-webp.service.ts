@@ -17,6 +17,7 @@ export type WebpResult = {
   is_created_webp_open_graph: boolean;
   video_status?: "verified" | "missing" | "invalid";
   removed_base_pngs?: number;
+  job_status?: "queued" | "running" | "failed" | "completed";
   error?: { code: string; message: string };
 };
 
@@ -37,8 +38,12 @@ async function selectWebpTrailers(db: D1Database, condition: string, trailer?: s
   return (await query.all<{ drama_trailer_id: string }>()).results;
 }
 
-export function eligibleWebpTrailers(db: D1Database, trailer?: string) {
-  return selectWebpTrailers(db, eligibility, trailer);
+export async function eligibleWebpTrailers(db: D1Database, trailer?: string) {
+  const sql = `SELECT drama_trailer_id, year, is_base_png FROM drama_trailers
+    WHERE deleted_at IS NULL AND is_created_webp_open_graph = 0`;
+  const query = trailer === undefined ? db.prepare(`${sql} ORDER BY id`)
+    : db.prepare(`${sql} AND drama_trailer_id = ?`).bind(trailer);
+  return (await query.all<{ drama_trailer_id: string; year: number; is_base_png: number }>()).results;
 }
 
 export function completedWebpTrailers(db: D1Database, trailer?: string) {
@@ -106,7 +111,7 @@ async function saveVerifiedManifest(
 }
 
 // Runs inside the same per-trailer coordinator as content writes and readiness checks.
-export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResult> {
+export async function verifyDramaWebp(env: AppEnv, id: string, preflightYear?: number): Promise<WebpResult> {
   const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets } = env;
   if (!data || !assets) throw webpUnavailable();
   const result = webpResult(id);
@@ -117,7 +122,8 @@ export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResu
   const row = await env.DB.prepare(`SELECT year, is_base_png, is_created_webp_open_graph FROM drama_trailers
     WHERE drama_trailer_id = ? AND deleted_at IS NULL`).bind(id)
     .first<{ year: number; is_base_png: number; is_created_webp_open_graph: number }>();
-  if (!row?.is_base_png || row.is_created_webp_open_graph) {
+  if (!row || row.is_created_webp_open_graph ||
+      (preflightYear === undefined ? !row.is_base_png : preflightYear !== row.year)) {
     result.is_created_webp_open_graph = Boolean(row?.is_created_webp_open_graph);
     return result;
   }
@@ -159,8 +165,9 @@ export async function verifyDramaWebp(env: AppEnv, id: string): Promise<WebpResu
   }
 
   // Only the verified display variants and intro video are needed for publication.
-  const ready = await env.DB.prepare(`UPDATE drama_trailers SET is_asset_image = 1, is_asset_video = 1
-    WHERE drama_trailer_id = ? AND year = ? AND ${eligibility}`).bind(id, row.year).run();
+  const ready = await env.DB.prepare(`UPDATE drama_trailers SET is_asset_image = 1, is_asset_video = 1, is_base_png = 1
+    WHERE drama_trailer_id = ? AND year = ? AND deleted_at IS NULL AND is_created_webp_open_graph = 0`)
+    .bind(id, row.year).run();
   if (ready.meta.changes !== 1) {
     return fail("TRAILER_CHANGED", "The trailer changed during media verification. Review it before retrying.");
   }

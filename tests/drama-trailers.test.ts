@@ -144,7 +144,25 @@ describe("Drama Trailers", () => {
     await expect(env.DB.prepare("UPDATE drama_trailers SET ep = 3 WHERE drama_trailer_id = ?")
       .bind("episode-child-a-one").run()).rejects.toThrow(/DRAMA_EPISODE_IMMUTABLE/);
     await expect(env.DB.prepare("UPDATE drama_trailers SET parent_id = NULL WHERE drama_trailer_id = ?")
-      .bind("episode-child-a-one").run()).rejects.toThrow(/DRAMA_EPISODE_IMMUTABLE/);
+      .bind("episode-child-a-one").run()).rejects.toThrow(/DRAMA_PARENT_INACTIVE/);
+    const reparent = (id: string, parent: string, ep: number) =>
+      env.DB.prepare("UPDATE drama_trailers SET parent_id = ?, ep = ? WHERE drama_trailer_id = ?").bind(parent, ep, id).run();
+    await expect(reparent("episode-parent-a", "episode-grandchild-a-one", 5))
+      .rejects.toThrow(/DRAMA_EPISODE_CORRECTION_REQUIRES_ACTIVE_LEAF/);
+    await expect(reparent("episode-parent-b", "episode-parent-c", 3))
+      .rejects.toThrow(/DRAMA_EPISODE_CORRECTION_REQUIRES_ACTIVE_LEAF/);
+    await expect(reparent("episode-child-a-three", "episode-parent-b", 2))
+      .rejects.toThrow(/DRAMA_EPISODE_NOT_NEXT/);
+    await reparent("episode-child-a-three", "episode-parent-b", 3);
+    expect(await (await api(`${base}/episode-child-a-three`)).json()).toMatchObject({
+      data: { drama_trailer: { parent_id: "episode-parent-b", ep: 3 }, meta: { version: 2 } },
+    });
+    const correction = await env.DB.prepare(`SELECT snapshot, previous_snapshot, changed_fields
+      FROM drama_trailer_change_log WHERE drama_trailer_id = ? AND version = 2`)
+      .bind("episode-child-a-three").first<{ snapshot: string; previous_snapshot: string; changed_fields: string }>();
+    expect(JSON.parse(correction!.snapshot)).toMatchObject({ parent_id: "episode-parent-b", ep: 3 });
+    expect(JSON.parse(correction!.previous_snapshot)).toMatchObject({ parent_id: "episode-parent-a", ep: 4 });
+    expect(JSON.parse(correction!.changed_fields)).toEqual(["parent_id", "ep"]);
   });
 
   it("rejects missing and deleted parents and enforces active parents in D1", async () => {

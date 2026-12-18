@@ -1880,12 +1880,13 @@ paths:
   /v1/build_webp/start:
     post: &webpStart
       tags: [Drama Trailers]
-      summary: Finalize uploaded Drama trailer media
+      summary: Start a WSL media job or finalize uploaded Drama media
       description: >
-        Synchronously verifies the uploaded WebP and Open Graph variants and intro MP4 in R2 for active trailers
-        with base PNGs ready and generation incomplete. For each verified trailer, regenerates the Drama overview,
-        then cleans its R2 base PNGs and sets the completion flag. Retry after uploading missing media or resolving
-        an overview or cleanup failure. The trailer-scoped path processes only the specified trailer.
+        For active trailers with generation incomplete, verifies uploads already in R2 or queues a job for
+        the WSL runner when it needs to check Drive sources or upload media. The runner preflights all sources
+        and requests finalization after uploads are verified. Connect regenerates the Drama overview, cleans
+        R2 base PNGs, and sets the completion flag. Retry with the same POST after resolving a reported job failure.
+        The trailer-scoped path processes only the specified trailer.
       responses:
         "200":
           description: Batch summary, including individual trailer failures. A concurrent batch can finish a trailer first, reported as skipped.
@@ -1914,6 +1915,7 @@ paths:
                           properties:
                             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
                             status: { type: string, enum: [completed, pending_upload, failed, skipped] }
+                            job_status: { type: string, enum: [queued, running, failed, completed] }
                             existing: { type: integer, minimum: 0 }
                             missing: { type: integer, minimum: 0 }
                             failed: { type: integer, minimum: 0 }
@@ -1937,6 +1939,61 @@ paths:
         required: true
         schema: { $ref: "#/components/schemas/DramaTrailerId" }
     post: *webpStart
+  /v1/build_webp/jobs/{trailer}:
+    parameters: *webpTrailerParameter
+    get:
+      tags: [Drama Trailers]
+      summary: Read WSL media job status
+      responses:
+        "200":
+          description: Current job status and any failure detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [drama_trailer_id, year, status, detail]
+                    properties:
+                      drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
+                      year: { type: integer }
+                      status: { type: string, enum: [queued, running, failed, completed] }
+                      detail: { type: string, nullable: true }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/build_webp/jobs/claim:
+    post:
+      tags: [Drama Trailers]
+      summary: Lease one job for the WSL runner
+      responses:
+        "200":
+          description: The data field contains drama_trailer_id, year, and lease_id, or null when no job is available.
+        "401": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/build_webp/jobs/{trailer}/report:
+    parameters: *webpTrailerParameter
+    post:
+      tags: [Drama Trailers]
+      summary: Report a WSL failure or request finalization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [lease_id]
+              properties:
+                lease_id: { type: string, format: uuid }
+                detail: { type: string, minLength: 1, maxLength: 3000, description: Omit to request finalization. }
+      responses:
+        "200":
+          description: The data field contains the completed or failed status and any failure detail.
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/build_webp/clean_images:
     post: &webpCleanImages
       tags: [Drama Trailers]

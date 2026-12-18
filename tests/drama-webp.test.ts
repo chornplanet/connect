@@ -133,6 +133,57 @@ it("rejects regenerate in canonical manifests without requiring generation marke
   }).success).toBe(false);
 });
 
+it("queues a trailer without the base-ready flag and lets one runner finalize it after upload", async () => {
+  const id = "webp-drive-job";
+  const directory = `drama/life-story-2569/${id}`;
+  const endpoint = "/v1/build_webp";
+  const post = { method: "POST" };
+  const start = () => api(`${endpoint}/start/${id}`, post);
+  type Job = { drama_trailer_id: string; year: number; lease_id: string };
+  const claim = async () => (await (await api(`${endpoint}/jobs/claim`, post)).json<{ data: Job | null }>()).data;
+  const report = (lease_id: string, detail?: string) =>
+    api(`${endpoint}/jobs/${id}/report`, jsonBody({ lease_id, detail }));
+
+  expect((await createContentParent(id)).status).toBe(201);
+  expect((await api("/v1/drama/contents/th", jsonBody(contentPayload(id)))).status).toBe(201);
+  expect(await (await start()).json()).toMatchObject({
+    data: { eligible: 1, results: [{ status: "pending_upload", job_status: "queued" }] },
+  });
+  expect((await api(`${endpoint}/jobs/claim`, post, null)).status).toBe(401);
+  const claims = await Promise.all([claim(), claim()]);
+  expect(claims.filter(Boolean)).toHaveLength(1);
+  const job = claims.find((item) => item !== null)!;
+  expect(job).toMatchObject({ drama_trailer_id: id, year: 2026 });
+  expect(await (await start()).json()).toMatchObject({ data: { results: [{ job_status: "running" }] } });
+  expect(await (await report(job.lease_id, "Missing or invalid Drive sources: video/short.intro.mp4")).json())
+    .toMatchObject({ data: { status: "failed" } });
+  expect(await claim()).toBeNull();
+  expect(await (await api(`${endpoint}/jobs/${id}`)).json()).toMatchObject({
+    data: { status: "failed", detail: expect.stringContaining("video/short.intro.mp4") },
+  });
+  await start();
+  const retry = (await claim())!;
+  expect(retry.lease_id).not.toBe(job.lease_id);
+  expect((await report(job.lease_id)).status).toBe(409);
+
+  const { image, video } = buildDramaMedia(id, directory);
+  for (const { variants } of dramaImageEntries(image)) {
+    for (const { name, variant } of variants) {
+      await env.DRAMA_ASSET_BUCKET!.put(variant.src.slice("/assets/".length), "variant", {
+        httpMetadata: { contentType: name === "open_graph" ? "image/png" : "image/webp" },
+      });
+    }
+  }
+  await env.DRAMA_ASSET_BUCKET!.put(video.vdo.short[0].src.slice("/assets/".length), "intro", {
+    httpMetadata: { contentType: "video/mp4" },
+  });
+  expect(await (await report(retry.lease_id)).json()).toMatchObject({ data: { status: "completed", detail: null } });
+  expect(await (await api(`${endpoint}/jobs/${id}`)).json()).toMatchObject({ data: { status: "completed" } });
+  expect(await (await api(`/v1/drama/trailers/${id}`)).json()).toMatchObject({
+    data: { drama_trailer: { is_base_png: true, is_created_webp_open_graph: true } },
+  });
+});
+
 it("cleans only verified base PNGs, including Classroom's legacy key, and preserves readiness", async () => {
   const id = "classroom-behind-the-screen";
   const directory = `drama/life-story-2569/${id}`;
