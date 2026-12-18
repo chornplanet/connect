@@ -3,12 +3,12 @@ info:
   title: Chorn Planet Connect API
   version: 3.0.0
   description: |
-    Cloudflare D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
+    Cloudflare D1 is the source of truth for People, Songs, Drama Trailers, Google indexing snapshots, and the Drama Pages registry.
     Cloudflare R2 is the source of truth for Drama Page and Drama Contents JSON and stores
     the generated siblings story.txt, image.json, and video.json. Both storage systems support guarded
     writes and soft deletes for source records.
 
-    All `/v1/*` and Drama Trailer endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
+    All `/v1/*`, `/google-indexing/v1/*`, and Drama Trailer endpoints require a Bearer token. Timestamps are ISO 8601 UTC.
     Responses are not cacheable.
 servers:
   - url: http://127.0.0.1:8787
@@ -23,8 +23,18 @@ tags:
   - name: Drama Trailers
   - name: Drama Contents
   - name: Drama Pages
+  - name: Google Indexing
 components:
   responses:
+    GoogleIndexingRecordResult:
+      description: Saved Google indexing record.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/GoogleIndexingRecord" }
     DramaTrailerResult:
       description: Drama Trailer and its record metadata.
       headers: &dramaTrailerHeaders
@@ -124,6 +134,29 @@ components:
         type: integer
         minimum: 1
   schemas:
+    GoogleIndexingIssue:
+      type: object
+      required: [reason, source, validation, trend, pages]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 200 }
+        source: { type: string, minLength: 1, maxLength: 80 }
+        validation: { type: string, minLength: 1, maxLength: 80 }
+        trend: { type: string, enum: [up, down, flat, unknown] }
+        pages: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    GoogleIndexingRecordInput:
+      allOf:
+        - $ref: "#/components/schemas/GoogleIndexingIssue"
+        - type: object
+          required: [latest_status_date]
+          properties:
+            latest_status_date: { type: string, format: date }
+    GoogleIndexingRecord:
+      allOf:
+        - $ref: "#/components/schemas/GoogleIndexingRecordInput"
+        - type: object
+          required: [id]
+          properties:
+            id: { type: integer, minimum: 1 }
     DramaPageId:
       type: string
       minLength: 3
@@ -1205,6 +1238,118 @@ components:
           type: boolean
           description: True when the outcome was already recorded for this operation ID.
 paths:
+  /google-indexing/v1/records:
+    get:
+      tags: [Google Indexing]
+      summary: List indexing records by increasing ID
+      parameters:
+        - name: latest_status_date
+          in: query
+          schema: { type: string, format: date }
+        - name: after_id
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: A page of records. Pass next_after_id as after_id to read the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_after_id]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/GoogleIndexingRecord" }
+                  next_after_id: { type: integer, nullable: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Google Indexing]
+      summary: Create a record for a reason and snapshot date
+      requestBody: &googleIndexingRecordBody
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoogleIndexingRecordInput" }
+      responses:
+        "201": { $ref: "#/components/responses/GoogleIndexingRecordResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /google-indexing/v1/records/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [Google Indexing]
+      summary: Get a record
+      responses:
+        "200": { $ref: "#/components/responses/GoogleIndexingRecordResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [Google Indexing]
+      summary: Replace a record by ID
+      requestBody: *googleIndexingRecordBody
+      responses:
+        "200": { $ref: "#/components/responses/GoogleIndexingRecordResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Google Indexing]
+      summary: Delete a record
+      responses:
+        "204": { description: Record deleted. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /google-indexing/v1/snapshots/{date}:
+    put:
+      tags: [Google Indexing]
+      summary: Atomically upsert the supplied issues for one snapshot date
+      description: Keeps the same record ID on retry. Issues omitted from the request are not deleted.
+      parameters:
+        - name: date
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rows]
+              properties:
+                rows:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  description: Each row must use a distinct reason.
+                  items: { $ref: "#/components/schemas/GoogleIndexingIssue" }
+      responses:
+        "200":
+          description: The supplied issues after upsert.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/GoogleIndexingRecord" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
   /health:
     get:
       tags: [Health]
