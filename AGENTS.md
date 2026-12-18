@@ -81,4 +81,5 @@ Case #22946923 is resolved.
 
 - Worker: `d1-sqlite`; D1 binding: `DB` (`chornplanet`); domain: `https://connect.chornplanet.com`.
 - Obtain explicit approval for remote migrations, production data changes, and deployment. Check pending migrations, follow the migration procedure in `README.md`, and preserve the existing domain and Worker secrets.
+- For production Drama media, use only the batch endpoints on `https://connect.chornplanet.com`: `POST /v1/build_webp/start` to start processing eligible trailers and `POST /v1/build_webp/clean_images` to clean completed trailers. Do not append a trailer ID or run either operation through a command that calls the trailer-scoped endpoints. WSL runs the production media jobs; it does not send these requests to localhost.
 - After deployment, check `/health`, confirm `/v1/people` rejects unauthenticated requests, and verify authenticated reads without altering production records.
