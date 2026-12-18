@@ -1231,11 +1231,15 @@ files. Without `--upload`, it only stages derived images on Drive.
 To stage and upload one trailer in the same run, use
 `pnpm build:webp --upload --trailer <trailer-slug>`. Put the intro MP4 on Drive
 at the full key from R2 `video.json` (for example,
-`drama/life-story-2569/one-vote-for-tomorrow/video/short.intro.mp4`).
-The command stages the missing image variants, preflights the local files for
-all missing uploads, then uploads the variants and intro MP4 with their
-respective content types. Valid objects already in R2 are skipped. If a batch
-stops partway through, rerun it to upload the remaining files.
+`drama/life-story-2569/one-vote-for-tomorrow/video/short.intro.mp4`); keep it
+under a `video` directory, not `vdo`. The command stages the missing image
+variants, then uploads the staged variants and intro MP4 with their respective
+content types. Valid objects already in R2 are skipped. Each local source is
+checked independently, so a missing or invalid intro MP4 does not block
+uploading valid image variants; review the JSON `uploaded`, `already_uploaded`,
+and `failed` counts, fix any reported file, and rerun to upload only what is
+still missing. If an upload stops partway through, rerun it to upload the
+remaining files.
 
 For manual R2 inspection, use `wrangler r2 object get --remote --pipe` so
 Wrangler does not create a directory tree in the checkout. For manual uploads,

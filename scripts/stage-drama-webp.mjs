@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { openAsBlob, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { getPlatformProxy, unstable_readConfig } from "wrangler";
 
@@ -97,35 +98,47 @@ async function localAsset(root, { key, contentType }) {
   return { key, contentType, body };
 }
 
-async function uploadBatch(assets, batch, totals) {
-  const root = await realpath(driveRoot);
-  const files = await Promise.all(batch.map((asset) => localAsset(root, asset)));
-  for (const { key, contentType, body } of files) {
-    const saved = await assets.put(key, body, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      httpMetadata: { contentType },
-    });
-    const verified = saved && await assets.head(key);
-    if (!verified || verified.etag !== saved.etag || verified.size !== body.size || !validObject(verified, contentType)) {
-      throw new Error(`Upload could not be verified: ${key}. Review the object and retry.`);
+export async function uploadBatch(assets, root, batch, totals) {
+  const files = [];
+  for (const asset of batch) {
+    try {
+      files.push(await localAsset(root, asset));
+    } catch (error) {
+      totals.failed++;
+      console.error(`${asset.key}: ${error.message}`);
     }
-    totals.uploaded++;
+  }
+  for (const [index, { key, contentType, body }] of files.entries()) {
+    try {
+      const saved = await assets.put(key, body, {
+        onlyIf: { etagDoesNotMatch: "*" },
+        httpMetadata: { contentType },
+      });
+      const verified = saved && await assets.head(key);
+      if (!verified || verified.etag !== saved.etag || verified.size !== body.size || !validObject(verified, contentType)) {
+        throw new Error(`Upload could not be verified: ${key}. Review the object and retry.`);
+      }
+      totals.uploaded++;
+    } catch (error) {
+      totals.failed += files.length - index;
+      console.error(`${key}: ${error.message}`);
+      return;
+    }
   }
 }
 
 async function stageTrailer(env, trailer, directory, upload) {
   const manifest = JSON.parse(await readObject(env.DATA, `${directory}/image.json`, maxManifestBytes));
   const totals = { staged: 0, already_staged: 0, already_uploaded: 0, failed: 0 };
+  if (upload) totals.uploaded = 0;
   const batch = [];
-  const video = upload ? await missingVideo(env, trailer, directory) : null;
   for (const { group, index, source, variants } of buildPlan(manifest, trailer, directory)) {
     const missing = [];
     const uploaded = await Promise.all(variants.map(({ key }) => env.ASSETS.head(key)));
     for (const [position, { key, contentType }] of variants.entries()) {
       const target = uploaded[position];
       if (!target) {
-        missing.push(key);
-        batch.push({ key, contentType });
+        missing.push({ key, contentType });
       } else if (validObject(target, contentType)) {
         totals.already_uploaded++;
       } else {
@@ -135,16 +148,26 @@ async function stageTrailer(env, trailer, directory, upload) {
     }
     if (!missing.length) continue;
     try {
-      const input = JSON.stringify({ manifest, directory, trailer, group, index, missing }) + "\n";
+      const input = JSON.stringify({
+        manifest, directory, trailer, group, index, missing: missing.map(({ key }) => key),
+      }) + "\n";
       const encoded = spawnSync("uv", ["run", "--project", "image-processing", "--locked", "python", "image-processing/build_webp.py"], {
         input, encoding: "utf8",
       });
       if (encoded.error) throw encoded.error;
       if (encoded.status !== 0) throw new Error(encoded.stderr.trim() || "The Python encoder failed.");
       const results = JSON.parse(encoded.stdout);
-      for (const { key, status } of results) {
-        totals[status]++;
-        if (status === "failed") console.error(`Could not stage: ${key}`);
+      if (!Array.isArray(results)) throw new Error("The Python encoder returned an unexpected result.");
+      const staged = new Map(results.map(({ key, status }) => [key, status]));
+      for (const { key, contentType } of missing) {
+        const status = staged.get(key);
+        if (status === "staged" || status === "already_staged") {
+          totals[status]++;
+          if (upload) batch.push({ key, contentType });
+        } else {
+          totals.failed++;
+          console.error(`Could not stage: ${key}`);
+        }
       }
     } catch (error) {
       totals.failed += missing.length;
@@ -152,14 +175,20 @@ async function stageTrailer(env, trailer, directory, upload) {
     }
   }
   if (upload) {
-    totals.uploaded = 0;
-    if (video) batch.push(video);
-    else totals.already_uploaded++;
-    if (totals.failed === 0 && batch.length) {
+    let video = null;
+    try {
+      video = await missingVideo(env, trailer, directory);
+      if (video) batch.push(video);
+      else totals.already_uploaded++;
+    } catch (error) {
+      totals.failed++;
+      console.error(`${trailer}: ${error.message}`);
+    }
+    if (batch.length) {
       try {
-        await uploadBatch(env.ASSETS, batch, totals);
+        await uploadBatch(env.ASSETS, await realpath(driveRoot), batch, totals);
       } catch (error) {
-        totals.failed = batch.length - totals.uploaded;
+        totals.failed += batch.length - totals.uploaded;
         console.error(`${trailer}: ${error.message}`);
       }
     }
@@ -226,7 +255,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
