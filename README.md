@@ -690,6 +690,21 @@ that parent's ID (including soft-deleted trailers) plus 1, so the first child
 of a root receives `ep: 2`. `parent_id` and `ep` cannot be changed by PATCH or
 MCP update, and clients cannot supply `ep`.
 
+For a manual D1 correction after migration `0022`, an operator can move an
+active trailer with no children to an active parent using the next episode
+number. The same statement must set both fields. Verify the two trailer
+records and existing episodes first; for example, if episode 2 is still next:
+
+```sql
+UPDATE drama_trailers
+SET parent_id = 'the-heart-shaped-cookie', ep = 2
+WHERE id = 31 AND drama_trailer_id = 'no-rush-to-love';
+```
+
+The database increments the record version and adds an audit entry. Existing
+audit snapshots are preserved. Moves that would require renumbering descendants
+or use an incorrect episode number are rejected.
+
 Send the trailer object directly on REST create, omitting `id`, `ep`, and `meta`.
 Single-record REST and MCP responses use `{ data: { drama_trailer, meta } }`,
 with the assigned numeric `id` inside `drama_trailer` and `version`,
@@ -1202,7 +1217,39 @@ that only finds existing JSON does not regenerate `story.txt`. The parent
 site's legacy reader and published files remain in place until a separately
 verified site cutover.
 
-## Drama image generation
+# Build Webp on WSL
+
+For local development, copy `.dev.vars.example` to `.dev.vars` if it does not
+exist and set `API_TOKEN` to a random secret (`openssl rand -hex 32`). There is
+no `API_KEY` for this workflow. The local runner reads the same `API_TOKEN`
+from `.dev.vars` that `pnpm dev` uses.
+
+```sh
+pnpm db:migrate:local
+pnpm dev --port 8787
+# In a second WSL terminal, from the Connect checkout:
+pnpm build:webp --watch --local
+```
+
+Register the trailer and its content in local Connect first so the local R2
+manifests exist. In your API client, set `Authorization: Bearer <API_TOKEN>`
+to the value in `.dev.vars` and send the POST without a body:
+
+```http
+POST http://127.0.0.1:8787/v1/build_webp/start/<trailer-slug>
+GET  http://127.0.0.1:8787/v1/build_webp/jobs/<trailer-slug>
+```
+
+For production, set `API_TOKEN` to the production Connect Bearer token in the
+runner's environment, configure `R2_DATA_BUCKET` and `R2_ASSET_BUCKET`, and run
+`pnpm build:webp --watch` in WSL with Wrangler authenticated to the production
+account. Wrangler authorization is separate from `API_TOKEN`. Send the same POST
+to `https://connect.chornplanet.com`. Keep the runner active and Drive mounted.
+The runner checks the 12 source PNGs and `video/short.intro.mp4`, generates and
+uploads missing media, and requests finalization automatically. If a job fails
+due to missing inputs, fix the reported paths and send the same POST to retry.
+
+## Manual staging and upload
 
 `pnpm build:webp` reads eligibility from Cloudflare D1 and the variant paths,
 dimensions, and quality from R2 `image.json`. Eligibility requires an active

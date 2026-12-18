@@ -1,15 +1,19 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { parseParams, requestId } from "../lib/http";
+import { ApiError } from "../lib/errors";
+import { parseJsonBody, parseParams, requestId } from "../lib/http";
 import { dramaTrailerIdSchema } from "../schemas/drama-trailer.schema";
 import {
   completedWebpTrailers, eligibleWebpTrailers, webpResult, webpUnavailable, type WebpCleanupResult, type WebpResult,
 } from "../services/drama-webp.service";
 import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
+import { claimWebpJob, finishWebpJob, getWebpLease, queueWebpJob, readWebpJob } from "../services/drama-webp-jobs";
 import type { AppContext, AppEnv } from "../types/env";
 
 export const buildWebpRoutes = new Hono<AppContext>();
 const trailerParams = z.strictObject({ trailer: dramaTrailerIdSchema.optional() });
+const jobParams = z.strictObject({ trailer: dramaTrailerIdSchema });
+const jobReport = z.strictObject({ lease_id: z.uuid(), detail: z.string().trim().min(1).max(3000).optional() });
 
 function requireWebpStorage(env: AppEnv) {
   if (!env.DRAMA_CONTENT_BUCKET || !env.DRAMA_ASSET_BUCKET || !env.DRAMA_WRITES) {
@@ -23,10 +27,22 @@ async function start(c: Context<AppContext>) {
   const { trailer } = parseParams(c, trailerParams);
   const eligible = await eligibleWebpTrailers(env.DB, trailer);
   const results: WebpResult[] = [];
-  for (const { drama_trailer_id: id } of eligible) {
+  for (const { drama_trailer_id: id, year, is_base_png } of eligible) {
     let result: WebpResult;
     try {
-      result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id));
+      if (is_base_png) {
+        result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id));
+      } else {
+        const directory = `drama/life-story-${year + 543}/${id}`;
+        const manifests = await Promise.all(["image", "video"].map((kind) =>
+          env.DRAMA_CONTENT_BUCKET!.head(`${directory}/${kind}.json`)));
+        if (manifests.some((object) => !object?.size || object.customMetadata?.deleted_at)) continue;
+        result = { ...webpResult(id), status: "pending_upload" };
+      }
+      if (result.status === "pending_upload") {
+        const job = await queueWebpJob(env.DB, id, year);
+        if (job) result.job_status = job.status;
+      }
     } catch {
       result = {
         ...webpResult(id), status: "failed",
@@ -43,13 +59,35 @@ async function start(c: Context<AppContext>) {
   }
   return c.json({
     data: {
-      eligible: eligible.length,
+      eligible: results.length,
       completed: results.filter(({ status }) => status === "completed").length,
       pending_upload: results.filter(({ status }) => status === "pending_upload").length,
       failed: results.filter(({ status }) => status === "failed").length,
       results,
     },
   });
+}
+
+async function reportJob(c: Context<AppContext>) {
+  const { env } = c;
+  requireWebpStorage(env);
+  const { trailer } = parseParams(c, jobParams);
+  const { lease_id: lease, detail } = await parseJsonBody(c, jobReport);
+  const job = await getWebpLease(env.DB, trailer, lease);
+  const lostLease = () => new ApiError(409, "WEBP_JOB_LEASE_EXPIRED", "This WebP job is no longer assigned to this runner.");
+  if (!job) throw lostLease();
+  let failure = detail ?? null;
+  if (failure === null) {
+    try {
+      const result = await unwrapDramaWrite(dramaWriter(env, trailer).verifyWebp(trailer, job.year));
+      if (!result.is_created_webp_open_graph) failure = result.error?.code ?? `FINALIZATION_${result.status.toUpperCase()}`;
+    } catch {
+      failure = "BUILD_WEBP_FAILED";
+    }
+  }
+  const saved = await finishWebpJob(env.DB, trailer, lease, failure);
+  if (!saved) throw lostLease();
+  return c.json({ data: { ...saved, detail: failure } });
 }
 
 async function cleanImages(c: Context<AppContext>) {
@@ -89,5 +127,16 @@ async function cleanImages(c: Context<AppContext>) {
 
 buildWebpRoutes.post("/start", start);
 buildWebpRoutes.post("/start/:trailer", start);
+buildWebpRoutes.get("/jobs/:trailer", async (c) => {
+  const { trailer } = parseParams(c, jobParams);
+  const job = await readWebpJob(c.env.DB, trailer);
+  if (!job) throw new ApiError(404, "WEBP_JOB_NOT_FOUND", "No WebP job exists for this trailer.");
+  return c.json({ data: job });
+});
+buildWebpRoutes.post("/jobs/claim", async (c) => {
+  requireWebpStorage(c.env);
+  return c.json({ data: await claimWebpJob(c.env.DB) });
+});
+buildWebpRoutes.post("/jobs/:trailer/report", reportJob);
 buildWebpRoutes.post("/clean_images", cleanImages);
 buildWebpRoutes.post("/clean_images/:trailer", cleanImages);

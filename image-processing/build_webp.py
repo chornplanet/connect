@@ -117,10 +117,16 @@ def stage_variant(root, variant, image):
     return "already_staged"
 
 
+def open_source(source):
+    original = Image.open(BytesIO(source), formats=["PNG"])
+    if original.width * original.height > MAX_SOURCE_PIXELS:
+        original.close()
+        raise ValueError("Source PNG exceeds the pixel limit")
+    return original
+
+
 def stage_variants(root, source, variants):
-    with Image.open(BytesIO(source), formats=["PNG"]) as original:
-        if original.width * original.height > MAX_SOURCE_PIXELS:
-            raise ValueError("Source PNG exceeds the pixel limit")
+    with open_source(source) as original:
         mode = "RGBA" if "A" in original.getbands() or "transparency" in original.info else "RGB"
         with original.convert(mode) as image:
             for variant in variants:
@@ -145,6 +151,17 @@ def source_path(root, directory, key):
     return canonical
 
 
+def read_source(root, directory, source_key):
+    local_source = source_path(root, directory, source_key).resolve(strict=True)
+    if not local_source.is_relative_to(root / "drama"):
+        raise ValueError("Source PNG resolves outside the Drama directory")
+    with local_source.open("rb") as file:
+        source = file.read(MAX_SOURCE_BYTES + 1)
+    if not 0 < len(source) <= MAX_SOURCE_BYTES:
+        raise ValueError("Source PNG is empty or too large")
+    return source
+
+
 def main():
     # The launcher supplies only manifest metadata. Source PNGs are local.
     task = json.loads(sys.stdin.buffer.readline(MAX_MANIFEST_BYTES + 4096))
@@ -154,20 +171,25 @@ def main():
         rf"drama/life-story-[0-9]+/{trailer}", directory
     ):
         raise ValueError("Invalid trailer directory")
+    root = DRIVE_ROOT.resolve(strict=True)
+    if task.get("preflight") is True:
+        failed = []
+        for group, size in GROUP_SIZES.items():
+            for index in range(size):
+                key, _ = image_jobs(task["manifest"], trailer, directory, group, index)
+                try:
+                    with open_source(read_source(root, directory, key)) as original:
+                        original.load()
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    failed.append(key)
+        print(json.dumps(failed))
+        return
     source_key, variants = image_jobs(task["manifest"], trailer, directory, task["group"], task["index"])
     missing = set(task["missing"])
     work = [variant for variant in variants if variant.key in missing]
     if {variant.key for variant in work} != missing:
         raise ValueError("Invalid variant selection")
-    root = DRIVE_ROOT.resolve(strict=True)
-    local_source = source_path(root, directory, source_key).resolve(strict=True)
-    if not local_source.is_relative_to(root / "drama"):
-        raise ValueError("Source PNG resolves outside the Drama directory")
-    with local_source.open("rb") as file:
-        source = file.read(MAX_SOURCE_BYTES + 1)
-    if not 0 < len(source) <= MAX_SOURCE_BYTES:
-        raise ValueError("Source PNG is empty or too large")
-    print(json.dumps(list(stage_variants(root, source, work))))
+    print(json.dumps(list(stage_variants(root, read_source(root, directory, source_key), work))))
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ describe("Connect schema migrations", () => {
     ).all<{ name: string }>()).results.map(({ name }) => name);
     expect(triggers).toEqual(expect.arrayContaining([
       "drama_trailers_parent_active_insert",
-      "drama_trailers_immutable_episode",
+      "drama_trailers_validate_episode_correction",
+      "drama_trailers_audit_episode_correction",
     ]));
 
     const indexes = (await env.DB.prepare("PRAGMA index_list(drama_trailers)").all<{
@@ -34,18 +35,22 @@ describe("Connect schema migrations", () => {
     }));
 
     const migrations = await env.DB.prepare(
-      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?) ORDER BY name",
+      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?, ?, ?) ORDER BY name",
     ).bind(
       "0017_google_indexing.sql",
       "0018_remove_google_indexing.sql",
       "0019_drama_trailer_parent_ep.sql",
       "0020_drama_trailer_self_parent_episodes.sql",
+      "0021_drama_webp_jobs.sql",
+      "0022_drama_trailer_manual_reparent.sql",
     ).all();
     expect(migrations.results).toEqual([
       { name: "0017_google_indexing.sql" },
       { name: "0018_remove_google_indexing.sql" },
       { name: "0019_drama_trailer_parent_ep.sql" },
       { name: "0020_drama_trailer_self_parent_episodes.sql" },
+      { name: "0021_drama_webp_jobs.sql" },
+      { name: "0022_drama_trailer_manual_reparent.sql" },
     ]);
     expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });
