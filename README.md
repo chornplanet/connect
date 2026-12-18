@@ -47,7 +47,7 @@ curl -H "Authorization: Bearer $API_TOKEN" \
 
 ## Authentication
 
-Every `/v1/*` endpoint and every Drama Trailer REST endpoint requires:
+Every `/v1/*` endpoint, `/google-indexing/v1/*` endpoint, and Drama Trailer REST endpoint requires:
 
 ```http
 Authorization: Bearer <API_TOKEN>
@@ -1361,6 +1361,12 @@ for language in en th; do
 done
 curl --fail-with-body -H "Authorization: Bearer $API_TOKEN" "$base/the-world-of-drama"
 ```
+
+## Google Indexing
+
+The `google_indexing` D1 table stores one Search Console issue per reason and snapshot date. Use `/google-indexing/v1/records` to list and create records, or `/google-indexing/v1/records/{id}` to read, replace, or delete a record. Lists support `latest_status_date`, `limit`, and `after_id` pagination.
+
+`PUT /google-indexing/v1/snapshots/{date}` atomically upserts up to 50 reviewed rows for one ISO date. Retrying preserves existing record IDs. Other snapshots and omitted reasons are preserved. See [the OpenAPI spec](openapi.yaml) for the request and response formats.
 
 ## People migrations
 
