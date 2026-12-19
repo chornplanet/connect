@@ -37,13 +37,14 @@ without duplicating handlers.
   `/wondergate` aggregate endpoint, wildcard route, legacy alias, redirect, or
   catch-all MCP route. Register each endpoint explicitly.
 - Target catalogs and tool ceilings, including `get_connect_capabilities`:
-  People 10, Music 11, Drama 24, Drama Trailers 10, and Drama Contents 10.
+  People 10, Music 11, Drama 24, Drama Trailers 10, Drama Contents 10, and Content 19.
   Every endpoint may expose at most 28 registered tools, including capability
   discovery.
 - Each endpoint has a distinct MCP server identity:
   `chorn-planet-wondergate-people`, `chorn-planet-wondergate-music`,
   `chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`,
-  and `chorn-planet-wondergate-drama-contents`. Never reuse a legacy identity.
+  `chorn-planet-wondergate-drama-contents`, and `chorn-planet-wondergate-content`.
+  Never reuse a legacy identity.
 - Define every tool once in the canonical registry with shared validation,
   execution, and services. Endpoint catalogs select from that registry; do not
   duplicate canonical tool handlers. Resolve cross-domain relationships through
@@ -57,9 +58,9 @@ without duplicating handlers.
   `/wondergate/oauth/github/callback`; never fall back to legacy Connect
   credentials. Legacy Connect endpoints use the legacy GitHub OAuth application
   and `/oauth/github/callback` only during migration.
-- Preserve REST API contracts, D1 and R2 data, identifiers, services,
+- Preserve existing REST API contracts, D1 and R2 data, identifiers, services,
   validation, soft-delete/restore, and publication behavior. Wondergate routing
-  introduces no database migration or additional storage.
+  introduces no separate store; new domains use the same services and data as REST.
 - Use REST for application-to-application communication and MCP for AI and SI
   integrations. D1 is the source of truth for structured master data. R2 is
   authoritative for designated content documents and media. Do not duplicate

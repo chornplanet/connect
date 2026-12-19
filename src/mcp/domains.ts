@@ -1,10 +1,10 @@
 export type McpProduct = "connect" | "wondergate";
-export type McpDomain = "legacy" | "people" | "music" | "drama";
+export type McpDomain = "legacy" | "people" | "music" | "drama" | "content";
 export type McpSubdomain = "trailers" | "contents" | null;
-export type McpToolGroup = "people" | "songs" | "drama_trailers" | "drama_contents" | "drama_pages";
+export type McpToolGroup = "people" | "songs" | "drama_trailers" | "drama_contents" | "drama_pages" | "content";
 
-export type WondergateCapabilityDomain = "people" | "music" | "songs" | "drama" | "connect";
-export type CapabilityScope = "people" | "songs" | "drama" | "drama_trailers" | "drama_contents" | "connect";
+export type WondergateCapabilityDomain = "people" | "music" | "songs" | "drama" | "connect" | "content";
+export type CapabilityScope = "people" | "songs" | "drama" | "drama_trailers" | "drama_contents" | "connect" | "content";
 
 export const MAX_DOMAIN_TOOLS = 28;
 
@@ -33,7 +33,7 @@ export const mcpEndpoints = {
     path: "/mcp", product: "connect", domain: "legacy", subdomain: null,
     name: "chorn-planet-connect",
     selection: { groups: ["people", "songs", "drama_trailers", "drama_contents"] },
-    scope: null, capabilityDomains: null, maxTools: null,
+    scope: null, capabilityDomains: ["people", "music", "songs", "drama", "connect"], maxTools: null,
   },
   "/mcp/people": {
     path: "/mcp/people", product: "connect", domain: "people", subdomain: null,
@@ -82,6 +82,12 @@ export const mcpEndpoints = {
     name: "chorn-planet-wondergate-music",
     selection: { groups: ["songs"], names: ["get_person"] },
     scope: "songs", capabilityDomains: ["songs", "music"], maxTools: MAX_DOMAIN_TOOLS,
+  },
+  "/wondergate/content": {
+    path: "/wondergate/content", product: "wondergate", domain: "content", subdomain: null,
+    name: "chorn-planet-wondergate-content",
+    selection: { groups: ["content"] },
+    scope: "content", capabilityDomains: ["content"], maxTools: MAX_DOMAIN_TOOLS,
   },
 } as const satisfies Record<string, McpEndpointDefinition>;
 

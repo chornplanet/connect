@@ -38,7 +38,7 @@ export const productIdentity: Record<McpProduct, {
 };
 
 export const capabilityInput = z.strictObject({
-  domain: z.enum(["people", "music", "songs", "drama", "connect"]).optional()
+  domain: z.enum(["people", "music", "songs", "drama", "connect", "content"]).optional()
     .describe("Optionally confirm the active domain. Omit to discover the endpoint catalog."),
 });
 
@@ -55,6 +55,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
   const trailers = !scope || scope === "drama" || scope === "drama_trailers";
   const contents = !scope || scope === "drama" || scope === "drama_contents";
   const drama = trailers || contents;
+  const content = scope === "content";
 
   return {
     api_version: MCP_SERVER_VERSION,
@@ -104,12 +105,28 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
         limitations: "Full-text search is retired. List and statistics use bounded R2 metadata scans; list by trailer for a narrower scope. Two language writes are not atomic.",
       },
     } : {}),
+    ...(content ? {
+      content_contract: {
+        storage: "D1 stores editorial categories, subcategories, and recurring schedule slots. The initial migration seeds eight categories, six entertainment subcategories, and 21 slots.",
+        categories: "content_id is an immutable slug. begin_per_week is the launch baseline. ratio is target_per_week divided by the active target total, as a percentage rounded to one decimal; deleted categories and a zero total yield 0. scheduled_per_week counts actual slots independently.",
+        subcategories: "The identity is (content_id, sub_category_id). Writes require an active category. Delete its active subcategories and remove or reassign its slots before deleting a category.",
+        schedule: "The identity is (day, time), using mon through sun and 24-hour HH:MM in Asia/Bangkok. A slot's category can change. To move a slot, delete it and create another. Hard-deleted slots cannot be restored.",
+        concurrency: "Read the current version before updates, deletes, or restores. REST accepts If-Match or version; MCP accepts version.",
+        publication: "The schedule is editorial planning data. It does not publish content.",
+      },
+    } : {}),
     recovery: {
       VALIDATION_ERROR: "Review the input schema and validation details. MCP input validation can also return JSON-RPC -32602.",
       NOT_FOUND: "Verify the identifier and check include_deleted where supported.",
       VERSION_CONFLICT: "Read again and review the current record before retrying with its meta.version.",
       INSUFFICIENT_SCOPE: "Use an approved OAuth connection with people:read and people:write for writes.",
       RESULT_TOO_LARGE: "Request a smaller page or select one domain.",
+      ...(content ? {
+        CONTENT_CATEGORY_IN_USE: "Remove active subcategories and remove or reassign slots before deleting the category.",
+        INVALID_CONTENT_CATEGORY: "Verify content_id refers to an active category.",
+        CONTENT_NOT_DELETED: "Read the existing active record rather than retrying restore.",
+        RESULT_TOO_LARGE: "Read the Content collections with the paginated list tools.",
+      } : {}),
       ...(contents ? {
         DUPLICATE_DRAMA_CONTENT: "Read the same trailer and language with include_deleted=true. Review and restore it using its current write ETag if it was soft-deleted and the parent is active.",
         ETAG_CONFLICT: "Read the current document, review its contents and deletion state, then retry with its meta.write_etag.",
