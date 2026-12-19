@@ -65,7 +65,10 @@ function checkVersion(row: Versioned, version: number) {
 function contentWriteError(error: unknown): never {
   const message = errorText(error);
   if (message.includes("CONTENT_CATEGORY_IN_USE")) {
-    throw new ApiError(409, "CONTENT_CATEGORY_IN_USE", "Remove active subcategories and schedule references before deleting this category.");
+    throw new ApiError(409, "CONTENT_CATEGORY_IN_USE", "Remove active subcategories, schedule references, and active Drama Trailer references before deleting this category.");
+  }
+  if (message.includes("CONTENT_SUBCATEGORY_IN_USE")) {
+    throw new ApiError(409, "CONTENT_SUBCATEGORY_IN_USE", "Reassign or delete active Drama Trailers before deleting this subcategory.");
   }
   if (message.includes("INVALID_CONTENT_CATEGORY")) {
     throw new ApiError(400, "INVALID_CONTENT_CATEGORY", "content_id must refer to an active category.");

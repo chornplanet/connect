@@ -651,6 +651,8 @@ record matches. Registration does not change the People record.
 D1 is the source of truth for the bilingual editorial categories,
 subcategories, and recurring weekly schedule. Migration `0024_content_plan.sql`
 seeds eight categories, six `entertainment` subcategories, and 21 weekly slots.
+Migration `0025_drama_content_subcategories.sql` seeds 14 existing `life` and
+`love` subcategories in fresh databases and leaves existing rows untouched.
 The plan's launch baseline is 14 items per week and its initial target is 21.
 
 Use `GET /v1/content` for the active plan and its weekly totals. If it returns
@@ -682,7 +684,9 @@ item to read, update, or delete it. `PATCH`, `DELETE`, and `POST .../restore`
 require the latest `If-Match` version or `version` query parameter. Read
 soft-deleted categories or subcategories with `include_deleted=true` and
 restore them at the corresponding item's `/restore` path. A category cannot
-be deleted while it has active subcategories or slots assigned to it.
+be deleted while it has active subcategories, assigned slots, or active
+Drama Trailer references (`CONTENT_CATEGORY_IN_USE`). A subcategory referenced
+by an active trailer cannot be deleted (`CONTENT_SUBCATEGORY_IN_USE`).
 Subcategory and slot writes require an active parent category.
 Schedule updates can reassign the category; to move a slot, delete it and
 create another at the new weekday and time. Schedule deletes are permanent.
@@ -711,7 +715,7 @@ Migration `0005_drama_trailers.sql` adds:
 
 | Table | Contents |
 | --- | --- |
-| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, category and sub-category, inspiration, plot, concluding remarks, production status, publication flags, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
+| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_date`, inspiration, plot, concluding remarks, production status, publication flags, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
 | `drama_trailer_people` | Ordered cast. Foreign keys to the trailer and `population.people_id`; both cast IDs and positions are unique per trailer. Physical deletion of referenced records is restricted. |
 | `drama_trailer_change_log` | Per-version create, update, delete, and restore history, including before/after snapshots and changed fields. Written in the same D1 transaction as the trailer and cast. |
 
@@ -787,15 +791,34 @@ publication flags are returned as native objects, arrays, and booleans.
   changes the flags or publishes anything.
 
 Creates require `drama_trailer_id`, `title_th`, `title_en`, `year`, `month`,
-`original_news_source`, `people_id`, `lead_character_role`, `category`, `sub_category`, `genre`,
+`original_news_source`, `people_id`, `lead_character_role`, `content_id`, `sub_category_id`, `genre`,
 `inspiration`, `plot`, `storyboard`, `concluding_remarks`, `soundtrack`, and
 `status`; `parent_id` is optional and creates a self-parented root when omitted,
-`null`, or equal to the new trailer's ID. `category` and `sub_category` are nonblank labels, with no enum or
-default. `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
+`null`, or equal to the new trailer's ID. Use matching active Content Plan IDs
+on create, patch, and restore. A PATCH can omit either ID if the resulting pair
+is valid. Responses include `category` (the category's `short` label) and
+`sub_category` (the subcategory label). Create and PATCH reject these label fields.
+An inactive or unknown category returns `400 INVALID_CONTENT_CATEGORY`; an
+inactive, unknown, or mismatched subcategory returns `400 INVALID_CONTENT_SUBCATEGORY`.
+
+`publish_date` is a calendar date (`YYYY-MM-DD`), separate from
+`original_news_source.published_date`. The response always includes it.
+Omit it or send `null` on create if unknown. PATCH sets it to a date, clears it
+with `null`, or preserves it when omitted. It cannot be filtered or sorted.
+
+`tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
 a song's `duration_seconds` does not describe the trailer. Derive
 `scene_count` from `storyboard.length`. A trailer has no `publication`
 object; use the three channel booleans. The statistics `publication` object
 contains aggregate counts.
+
+Migration `0026_drama_trailer_content_taxonomy.sql` replaces legacy taxonomy
+columns using the verified mapping and aborts if any existing row is unmapped.
+It preserves historical search keys and leaves publication dates null. For an
+approved release, take a D1 recovery bookmark and coordinate applying `0025`
+then `0026` with deploying the compatible Worker: the old Worker uses the
+removed columns. Verify row counts, foreign keys, and authenticated reads
+after the cutover.
 
 ### REST and MCP
 
@@ -816,18 +839,21 @@ migration, using the existing `people:read` / `people:write` scopes.
 | `DELETE /{drama_trailer_id}` | `delete_drama_trailer` | Soft-delete; MCP accepts `{ drama_trailer_id, version }`. |
 | `POST /{drama_trailer_id}/restore` | `restore_drama_trailer` | Restore; MCP accepts `{ drama_trailer_id, version }`. |
 
-List and search accept `year`, `month`, `category`, `sub_category`, `genre`,
+List and search accept `year`, `month`, `content_id`, `sub_category_id`, `genre`,
 `people_id`, `status`, `is_youtube`, `is_tiktok`, `is_web`, and
 `include_deleted`. REST booleans in query strings use `true` or `false`; JSON
 bodies and MCP use booleans. Sort with `sort=id|drama_trailer_id|title_th|title_en|year|month|created_at|updated_at`
 and `order=asc|desc`. Responses use `{ data, pagination }`; search also echoes
 `query.q`. `q` matches normalized substrings in the Thai and English titles,
-ID, category, sub-category, news summary, inspiration, and plot. REST pages
+ID, taxonomy IDs and labels, preserved legacy taxonomy terms, news summary,
+inspiration, and plot. REST pages
 default to 20 (max 100), MCP to 5 (max 10).
 
 Statistics report `total`, `active`, `deleted`, and active-only breakdowns
 `by_year`, `by_month` (calendar month across years), `by_category`,
-`by_sub_category`, and `by_status`. The active-only `publication` counts are
+`by_sub_category`, and `by_status`. The taxonomy breakdowns include their
+labels and canonical IDs, including the parent `content_id` for subcategories.
+The active-only `publication` counts are
 `youtube`, `tiktok`, `web`, `any_channel` (at least one), `all_channels` (all
 three), and `no_channel`.
 
@@ -966,9 +992,10 @@ separately.
 
 Connect adds four read-only fields to the stored document: `cast` (localized
 names in trailer cast order), `soundtrack` (catalog song and artist credit, or
-`null` when no song is selected), `category`, and `sub_category` (copied from
-the trailer). Omit them from write requests. They reflect the source records
-at the time of a content write; older stored copies can lack these fields.
+`null` when no song is selected), `category`, and `sub_category` (the trailer's
+joined Content Plan labels). Omit them from write requests. They reflect the
+source records when the document is created, replaced, or edited. Existing
+R2 documents keep their stored values until rewritten.
 
 Keep the title, music block, pinned comment, and hashtags out of both narratives.
 `music_template` is a single JSON string with LF line breaks and no final

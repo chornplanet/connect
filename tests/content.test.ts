@@ -55,10 +55,12 @@ describe("Content REST", () => {
       ["wellness", 9.5, 2], ["sports", 4.8, 1], ["culture", 4.8, 1], ["happiness", 4.8, 1],
     ]);
     expect(data.categories[0]).toMatchObject({ en: { name: "Life & Society" }, th: { name: "ชีวิตและสังคม" } });
-    expect(data.subcategories.map((row) => row.sub_category_id)).toEqual([
+    expect(data.subcategories).toHaveLength(20);
+    expect(data.subcategories.filter((row) => row.content_id === "entertainment").map((row) => row.sub_category_id)).toEqual([
       "actress-actor", "music-idol", "influencer-net-idol", "cheerleader-dancer", "fashion-model", "male-idol",
     ]);
-    expect(data.subcategories.every((row) => row.content_id === "entertainment")).toBe(true);
+    expect(data.subcategories.find((row) => row.content_id === "love"))
+      .toMatchObject({ id: 20, sub_category_id: "first-love", sub_category: "First Love", version: 1 });
     expect(data.schedule.map((row) => row.content_id)).toEqual([
       "tech", "life", "entertainment", "wellness", "love", "life", "life", "entertainment", "love",
       "tech", "love", "life", "wellness", "life", "entertainment", "culture", "happiness", "life",
@@ -70,7 +72,9 @@ describe("Content REST", () => {
     const monday = await read("/schedule?day=mon&limit=2&page=2", contentSlotPage);
     expect(monday.pagination.total).toBe(3);
     expect(monday.data).toEqual([expect.objectContaining({ day: "mon", day_en: "Monday", day_th: "จันทร์", time: "19:00" })]);
-    expect((await read("/subcategories?content_id=life", contentSubcategoryPage)).data).toEqual([]);
+    const life = (await read("/subcategories?content_id=life", contentSubcategoryPage)).data;
+    expect(life).toHaveLength(13);
+    expect(life[0]).toMatchObject({ id: 7, sub_category_id: "disaster-and-recovery", sub_category: "Disaster & Recovery", version: 1 });
     await error(await api(`${root}/schedule?day=Monday`), 400, "VALIDATION_ERROR");
     expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });

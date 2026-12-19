@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { contentSubcategoryId } from "./content.schema";
 import { peopleIdSchema } from "./people.schema";
 import { booleanQuerySchema, limitSchema, pageSchema } from "./query.schema";
 import { songIdSchema } from "./song.schema";
@@ -42,6 +43,12 @@ const soundtrack = z.strictObject({
   path: ["matching_lyrics"], message: "Select a song before adding matching lyrics",
 }).describe("Use an active catalog song_id when set. With no song, matching_lyrics must be empty. Each image number must reference an existing storyboard scene.");
 
+const taxonomy = {
+  content_id: contentSubcategoryId.shape.content_id.describe("ID of an active Content Plan category."),
+  sub_category_id: contentSubcategoryId.shape.sub_category_id.describe("ID of an active subcategory under content_id."),
+};
+const publishDate = z.iso.date().nullable().describe("Trailer publication date (YYYY-MM-DD), separate from the source news date.");
+
 const fields = z.strictObject({
   title_th: title,
   title_en: title,
@@ -53,8 +60,8 @@ const fields = z.strictObject({
     .describe("Ordered, unique People IDs. Each person must be active and have is_drama=true. The first is the lead."),
   lead_character_role: z.strictObject({ th: roleLabel, en: roleLabel })
     .describe("Thai and English role or occupation of people_id[0] in this story, independent of the Population role."),
-  category: label,
-  sub_category: label,
+  ...taxonomy,
+  publish_date: publishDate,
   genre: z.array(label),
   inspiration: prose,
   plot: prose,
@@ -81,12 +88,14 @@ export const dramaTrailerIdInput = z.strictObject({ drama_trailer_id: dramaTrail
 export const dramaTrailerInput = fields.extend({
   ...dramaTrailerIdInput.shape,
   parent_id: parentId.default(null),
+  publish_date: publishDate.default(null),
   ...flags,
 }).refine(({ storyboard, soundtrack }) => soundtrack.matching_lyrics.every(({ image_numbers }) =>
   image_numbers.every((number) => number <= storyboard.length)), {
   path: ["soundtrack", "matching_lyrics"], message: "Every lyric image number must refer to a storyboard scene",
 });
 export const dramaTrailerPatch = fields.partial().extend({
+  publish_date: publishDate.optional().describe("Set a trailer publication date (YYYY-MM-DD), send null to clear, or omit to preserve it."),
   is_youtube: z.boolean().optional(),
   is_tiktok: z.boolean().optional(),
   is_web: z.boolean().optional(),
@@ -96,6 +105,8 @@ export const dramaTrailerPatch = fields.partial().extend({
 export const dramaTrailerRecord = z.strictObject({
   drama_trailer: fields.extend({
     ...dramaTrailerIdInput.shape,
+    category: z.string().describe("Read-only; the short label of the Content Plan category."),
+    sub_category: z.string().describe("Read-only; the label of the Content Plan subcategory."),
     parent_id: dramaTrailerIdSchema.describe(
       "Immutable parent Drama Trailer ID. Root trailers use their own drama_trailer_id.",
     ),
@@ -125,8 +136,8 @@ const filters = {
   limit: limitSchema,
   year: z.coerce.number().pipe(year).optional(),
   month: z.coerce.number().pipe(month).optional(),
-  category: label.optional(),
-  sub_category: label.optional(),
+  content_id: taxonomy.content_id.optional(),
+  sub_category_id: taxonomy.sub_category_id.optional(),
   genre: label.optional(),
   people_id: peopleIdSchema.optional(),
   status: status.optional(),

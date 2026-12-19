@@ -12,9 +12,10 @@ const dataPathMigration = laterMigrations.find(({ name }) => name === "0009_dram
 const storyPathMigration = laterMigrations.find(({ name }) => name === "0010_drama_trailer_story_path.sql");
 const cdnMigration = laterMigrations.find(({ name }) => name === "0011_drama_cdn_content.sql");
 const pageMigration = laterMigrations.find(({ name }) => name === "0012_drama.sql");
+const taxonomyMigration = laterMigrations.find(({ name }) => name === "0026_drama_trailer_content_taxonomy.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration) {
-  throw new Error("Expected People and Drama migrations through 0012.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration) {
+  throw new Error("Expected People and Drama migrations through 0026.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -64,8 +65,8 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
       drama_trailer_id, title_th, title_en, year, month, original_news_source, category, sub_category,
       genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status, is_web,
       title_th_key, title_en_key, search_key, created_at, updated_at
-    ) VALUES (?, ?, ?, 2026, 12, '{}', 'test', 'test', '[]', 'test', ?, ?, 'test',
-      '{"song_id":null}', 'published', 1, 'test', 'test', 'test', '2026-01-01', '2026-01-01')`)
+    ) VALUES (?, ?, ?, 2026, 12, '{}', 'natural-disaster', 'flood-recovery', '[]', 'test', ?, ?, 'test',
+      '{"song_id":null}', 'published', 1, 'test', 'test', 'test\nnatural-disaster\nflood-recovery', '2026-01-01', '2026-01-01')`)
       .bind(drama_trailer_id, afterTheRain.title_th, afterTheRain.title_en, afterTheRain.plot, JSON.stringify(afterTheRain.storyboard)),
     env.DB.prepare("INSERT INTO drama_trailer_people VALUES (?, ?, 1)").bind(drama_trailer_id, lead),
     env.DB.prepare("UPDATE population SET is_drama = 0 WHERE people_id = ?").bind(lead),
@@ -98,7 +99,44 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   });
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
     .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });
+
+  const taxonomyIndex = laterMigrations.indexOf(taxonomyMigration);
+  await applyD1Migrations(env.DB, laterMigrations.slice(laterMigrations.indexOf(cdnMigration) + 1, taxonomyIndex));
   await env.DB.batch([
+    env.DB.prepare(`UPDATE drama_trailers SET is_cdn_data = 1, is_asset_image = 1, is_asset_video = 1,
+      foundation_id = 'legacy-foundation', is_base_png = 1, is_created_webp_open_graph = 1, deleted_at = '2026-12-10'
+      WHERE drama_trailer_id = ?`).bind(drama_trailer_id),
+    env.DB.prepare(`INSERT INTO drama_webp_jobs VALUES (?, 2026, 'running', 123, 'lease', 456, 'detail', 'build', 'hub', 789)`)
+      .bind(drama_trailer_id),
+    env.DB.prepare(`INSERT INTO drama_trailer_change_log
+      (drama_trailer_id, operation, version, snapshot, created_at) VALUES (?, 'create', 1, ?, '2026-01-01')`)
+      .bind(drama_trailer_id, JSON.stringify(before)),
+    env.DB.prepare("UPDATE sqlite_sequence SET seq = 42 WHERE name = 'drama_trailers'"),
+  ]);
+  const job = env.DB.prepare("SELECT * FROM drama_webp_jobs WHERE drama_trailer_id = ?").bind(drama_trailer_id);
+  const audit = env.DB.prepare("SELECT * FROM drama_trailer_change_log WHERE drama_trailer_id = ?").bind(drama_trailer_id);
+  const jobBefore = await job.first();
+  const auditBefore = await audit.first();
+  const { category, sub_category: _legacySubcategory, ...beforeTaxonomy } = (await row.first())!;
+  const changeLegacyCategory = env.DB.prepare("UPDATE drama_trailers SET category = ? WHERE drama_trailer_id = ?");
+  await changeLegacyCategory.bind("unmapped", drama_trailer_id).run();
+  await expect(applyD1Migrations(env.DB, [taxonomyMigration])).rejects.toThrow(/DRAMA_LEGACY_TAXONOMY_UNMAPPED/);
+  expect(await row.first()).toMatchObject({ category: "unmapped" });
+  await changeLegacyCategory.bind(category, drama_trailer_id).run();
+  await applyD1Migrations(env.DB, [taxonomyMigration]);
+  expect(await row.first()).toEqual({
+    ...beforeTaxonomy, content_id: "life", sub_category_id: "disaster-and-recovery", publish_date: null,
+  });
+  expect(await job.first()).toEqual(jobBefore);
+  expect(await audit.first()).toEqual(auditBefore);
+  expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")
+    .bind(drama_trailer_id).first()).toEqual({ people_id: lead, position: 1 });
+  expect(await env.DB.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'drama_trailers'").first()).toEqual({ seq: 42 });
+  expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
+
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM drama_webp_jobs WHERE drama_trailer_id = ?").bind(drama_trailer_id),
+    env.DB.prepare("DELETE FROM drama_trailer_change_log WHERE drama_trailer_id = ?").bind(drama_trailer_id),
     env.DB.prepare("DELETE FROM drama_trailer_people WHERE drama_trailer_id = ?").bind(drama_trailer_id),
     env.DB.prepare("DELETE FROM drama_trailers WHERE drama_trailer_id = ?").bind(drama_trailer_id),
     env.DB.prepare("DELETE FROM population WHERE people_id = ?").bind(lead),
