@@ -71,6 +71,7 @@ validation and business services.
 | Chorn Planet Wondergate — Drama Contents | `https://connect.chornplanet.com/wondergate/drama-contents` | 10 | 6 |
 | Chorn Planet Wondergate — Drama | `https://connect.chornplanet.com/wondergate/drama` | 24 | 16 |
 | Chorn Planet Wondergate — Music | `https://connect.chornplanet.com/wondergate/music` | 11 | 7 |
+| Chorn Planet Wondergate — Content | `https://connect.chornplanet.com/wondergate/content` | 19 | 8 |
 | Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
 | Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
 | Chorn Planet Drama (legacy) | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
@@ -85,10 +86,10 @@ requires its own direct MCP and ChatGPT verification. Wondergate has no
 `/wondergate` aggregate endpoint, wildcard route, alias, or redirect. Each
 endpoint may register at most 28 tools including `get_connect_capabilities`;
 target catalog counts are People 10, Music 11, Drama 24, Drama Trailers 10,
-and Drama Contents 10. The distinct server identities are
+Drama Contents 10, and Content 19. The distinct server identities are
 `chorn-planet-wondergate-people`, `chorn-planet-wondergate-music`,
-`chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`, and
-`chorn-planet-wondergate-drama-contents`.
+`chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`,
+`chorn-planet-wondergate-drama-contents`, and `chorn-planet-wondergate-content`.
 
 People manages the [People registry](#people-tools), Music manages the [Songs
 catalog](#songs), and Drama manages present-world [Drama Trailers](#drama-trailers)
@@ -99,6 +100,7 @@ documents stay in R2. Integrated Drama combines both Drama tool sets with
 three read-only [Drama Page tools](#drama-pages), `get_person`, and `get_song`.
 The People and Songs lookups let callers verify cast and soundtrack references
 on the same connection. Wondergate Music includes `get_person` to verify a song's artist.
+[Wondergate Content](#wondergate-content) manages the weekly editorial plan.
 
 Dedicated endpoints have a permanent 28-tool limit, including discovery, to
 reduce tool context overhead and keep unrelated operations out of integrations.
@@ -643,6 +645,58 @@ duplicates, POST the approved payload once, read it back, and compare all
 fields and statistics. If a concurrent create returns a duplicate conflict,
 look up the requested ID again and only treat it as success if the active
 record matches. Registration does not change the People record.
+
+## Wondergate Content
+
+D1 is the source of truth for the bilingual editorial categories,
+subcategories, and recurring weekly schedule. Migration `0024_content_plan.sql`
+seeds eight categories, six `entertainment` subcategories, and 21 weekly slots.
+The plan's launch baseline is 14 items per week and its initial target is 21.
+
+Use `GET /v1/content` for the active plan and its weekly totals. If it returns
+`RESULT_TOO_LARGE`, use the paginated resource lists below. Lists use `page`
+and `limit` (default 25, maximum 100) and return `{ data, pagination }`.
+Single records and the plan return `{ data }`.
+
+| Collection | Item key | Filters |
+| --- | --- | --- |
+| `/v1/content/categories` | `/{content_id}` | `include_deleted` |
+| `/v1/content/subcategories` | `/{content_id}/{sub_category_id}` | `content_id`, `include_deleted` |
+| `/v1/content/schedule` | `/{day}/{time}` | `day`, `content_id` |
+
+- Categories have immutable lowercase slugs, a `short` label, Thai and
+  English `{ name, description }` fields, `sort_order`, and weekly counts.
+  `begin_per_week` is the editorial launch baseline. `ratio` is the category's
+  share of the active target total, rounded to one decimal percentage point
+  (0 for a deleted category or a zero target total). `scheduled_per_week`
+  counts actual slots independently.
+- Subcategories have immutable slugs scoped to their `content_id`, an English
+  `sub_category` label, `description_en`, `description_th`, and `sort_order`.
+  Active English labels are unique within a category, ignoring ASCII case.
+- Schedule keys use `mon` through `sun` and local 24-hour `HH:MM` in
+  `Asia/Bangkok`. Responses include `day_en`, `day_th`, and `timezone`. Slots
+  are ordered Monday first, then by time. The schedule does not publish content.
+
+Use `POST` on a collection to create and `GET`, `PATCH`, or `DELETE` on an
+item to read, update, or delete it. `PATCH`, `DELETE`, and `POST .../restore`
+require the latest `If-Match` version or `version` query parameter. Read
+soft-deleted categories or subcategories with `include_deleted=true` and
+restore them at the corresponding item's `/restore` path. A category cannot
+be deleted while it has active subcategories or slots assigned to it.
+Subcategory and slot writes require an active parent category.
+Schedule updates can reassign the category; to move a slot, delete it and
+create another at the new weekday and time. Schedule deletes are permanent.
+
+REST uses the existing Bearer API token. MCP uses `/wondergate/content` with
+its exact OAuth resource and the existing Wondergate scopes. Use `tools/list`
+and `get_connect_capabilities({ "domain": "content" })` to discover the
+catalog. `get_content_plan` reads the same plan as REST. Read-only keys can
+see the seven read tools and capability discovery; OAuth writes require both
+`people:read` and `people:write`.
+
+For approved rollout, verify the seed locally, record a D1 recovery bookmark,
+apply the additive migration before deploying the Worker, then verify
+authenticated REST reads, direct MCP discovery, and the ChatGPT connection.
 
 ## Drama Trailers
 

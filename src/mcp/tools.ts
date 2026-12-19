@@ -3,6 +3,18 @@ import { z } from "zod";
 import { ApiError, errorPayload, isApiError } from "../lib/errors";
 import { escapeLike, MAX_BODY_BYTES } from "../lib/http";
 import {
+  contentCategoryId, contentCategoryInput, contentCategoryList, contentCategoryPage, contentCategoryPatch,
+  contentCategoryResult, contentMcpPagination, contentMcpVisibility, contentPlanResult, contentSlotId,
+  contentSlotInput, contentSlotList, contentSlotPage, contentSlotPatch, contentSlotResult, contentSubcategoryId,
+  contentSubcategoryInput, contentSubcategoryList, contentSubcategoryPage, contentSubcategoryPatch,
+  contentSubcategoryResult, contentVersion,
+} from "../schemas/content.schema";
+import {
+  changeContentCategory, changeContentSubcategory, createContentCategory, createContentSlot, createContentSubcategory,
+  deleteContentSlot, getContentCategory, getContentPlan, getContentSlot, getContentSubcategory, listContentCategories,
+  listContentSchedule, listContentSubcategories, updateContentSlot,
+} from "../services/content.service";
+import {
   dramaContentBilingualResult, dramaContentIdentity, dramaContentInput, dramaContentList, dramaContentPage, dramaContentPatch,
   dramaContentResult, dramaContentStatisticsResult, dramaContentWriteTag,
   duplicateDramaContentResult,
@@ -137,13 +149,14 @@ const dramaStatisticsResult = z.strictObject({
   }),
 });
 
-type ToolDomain = "people" | "songs" | "drama";
+type ToolDomain = "people" | "songs" | "drama" | "content";
 const GROUP_DOMAIN: Record<McpToolGroup, ToolDomain> = {
   people: "people",
   songs: "songs",
   drama_trailers: "drama",
   drama_contents: "drama",
   drama_pages: "drama",
+  content: "content",
 };
 
 type CanonicalTool = {
@@ -188,6 +201,7 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
   const dramaTrailer = defineFor("drama_trailers");
   const dramaContent = defineFor("drama_contents");
   const dramaPageTool = defineFor("drama_pages");
+  const content = defineFor("content");
 
   register("search_people", "Search Thai or English names. Results are paginated.", searchInput, async (query) => ({
     ...await searchPeople(db, query),
@@ -327,6 +341,66 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     dramaPageIdentity.extend({ include_deleted: optionalFlag }),
     async ({ include_deleted, ...identity }) => ({ data: await getDramaPageContent(env, identity, include_deleted) }),
     false, z.strictObject({ data: dramaPageDocumentRecord }));
+
+  content("get_content_plan", "Read the active editorial categories, subcategories, and weekly schedule.",
+    z.strictObject({}), async () => ({ data: await getContentPlan(db) }), false, contentPlanResult);
+  content("list_content_categories", "List bilingual categories and their target ratios and scheduled counts.",
+    contentCategoryList.extend({ ...contentMcpPagination, ...contentMcpVisibility }),
+    (query) => listContentCategories(db, query), false, contentCategoryPage);
+  content("get_content_category", "Read a category by its content_id and get its current version.",
+    contentCategoryId.extend(contentMcpVisibility), async ({ include_deleted, ...id }) => ({
+      data: await getContentCategory(db, id, include_deleted),
+    }), false, contentCategoryResult);
+  content("list_content_subcategories", "List subcategories, optionally filtered by their parent content_id.",
+    contentSubcategoryList.extend({ ...contentMcpPagination, ...contentMcpVisibility }),
+    (query) => listContentSubcategories(db, query), false, contentSubcategoryPage);
+  content("get_content_subcategory", "Read a subcategory by content_id and sub_category_id and get its current version.",
+    contentSubcategoryId.extend(contentMcpVisibility), async ({ include_deleted, ...id }) => ({
+      data: await getContentSubcategory(db, id, include_deleted),
+    }), false, contentSubcategoryResult);
+  content("list_content_schedule", "List weekly Asia/Bangkok slots, optionally filtered by weekday or category.",
+    contentSlotList.extend(contentMcpPagination), (query) => listContentSchedule(db, query), false, contentSlotPage);
+  content("get_content_schedule_slot", "Read a weekly slot by weekday and time and get its current version.",
+    contentSlotId, async (id) => ({ data: await getContentSlot(db, id) }), false, contentSlotResult);
+
+  content("create_content_category", "Create a bilingual category with an immutable content_id.",
+    z.strictObject({ category: contentCategoryInput }), async ({ category }) => ({
+      data: await createContentCategory(db, category),
+    }), true, contentCategoryResult);
+  content("update_content_category", "Update a category using its current version. A supplied locale replaces that locale's name and description.",
+    contentCategoryId.extend({ ...contentVersion, patch: contentCategoryPatch }), async ({ version, patch, ...id }) => ({
+      data: await changeContentCategory(db, id, version, { operation: "update", patch }),
+    }), true, contentCategoryResult);
+  content("create_content_subcategory", "Create a subcategory for an active category.",
+    z.strictObject({ subcategory: contentSubcategoryInput }), async ({ subcategory }) => ({
+      data: await createContentSubcategory(db, subcategory),
+    }), true, contentSubcategoryResult);
+  content("update_content_subcategory", "Update a subcategory using its current version.",
+    contentSubcategoryId.extend({ ...contentVersion, patch: contentSubcategoryPatch }), async ({ version, patch, ...id }) => ({
+      data: await changeContentSubcategory(db, id, version, { operation: "update", patch }),
+    }), true, contentSubcategoryResult);
+  for (const operation of ["delete", "restore"] as const) {
+    content(`${operation}_content_category`, `${operation === "delete" ? "Soft-delete" : "Restore"} a category using its current version.`,
+      contentCategoryId.extend(contentVersion), async ({ version, ...id }) => ({
+        data: await changeContentCategory(db, id, version, { operation }),
+      }), true, contentCategoryResult);
+    content(`${operation}_content_subcategory`, `${operation === "delete" ? "Soft-delete" : "Restore"} a subcategory using its current version.`,
+      contentSubcategoryId.extend(contentVersion), async ({ version, ...id }) => ({
+        data: await changeContentSubcategory(db, id, version, { operation }),
+      }), true, contentSubcategoryResult);
+  }
+  content("create_content_schedule_slot", "Create a weekly slot for an active category.",
+    z.strictObject({ slot: contentSlotInput }), async ({ slot }) => ({
+      data: await createContentSlot(db, slot),
+    }), true, contentSlotResult);
+  content("update_content_schedule_slot", "Change the category assigned to a weekly slot using its current version.",
+    contentSlotId.extend({ ...contentVersion, patch: contentSlotPatch }), async ({ version, patch, ...id }) => ({
+      data: await updateContentSlot(db, id, version, patch),
+    }), true, contentSlotResult);
+  content("delete_content_schedule_slot", "Permanently remove a weekly slot using its current version.",
+    contentSlotId.extend(contentVersion), async ({ version, ...id }) => ({
+      data: await deleteContentSlot(db, id, version),
+    }), true, contentSlotResult);
 
   return tools;
 }

@@ -1279,6 +1279,56 @@ describe("Integrated Wondergate Drama", () => {
   });
 });
 
+describe("Wondergate Content", () => {
+  const path = "/wondergate/content";
+  const target = `${origin}${path}`;
+
+  it("isolates the catalog and reads and writes through the shared Content service", async () => {
+    const grant = await issueToken(["people:read", "people:write"], "177541703", target);
+    const readGrant = await issueToken(["people:read"], "1001", target);
+    const request = (method: string, params: object, auth: HeadersInit = grant.headers, modern = false) =>
+      rpc(method, params, auth, modern, {}, "2025-11-25", path);
+    const send = async (method: string, params: object, auth?: HeadersInit, modern?: boolean) =>
+      (await responseBody(await request(method, params, auth, modern))).result;
+    const invoke = (name: string, args: object, auth?: HeadersInit) =>
+      send("tools/call", { name, arguments: args }, auth);
+
+    expect((await request("tools/list", {}, {})).status).toBe(401);
+    expect((await request("tools/list", {}, writer)).status).toBe(401);
+    expect((await rpc("tools/list", {}, grant.headers)).status).toBe(401);
+    expect((await route("/mcp/content")).status).toBe(404);
+    expect(await (await route(`/.well-known/oauth-protected-resource${path}`)).json()).toMatchObject({ resource: target });
+
+    const initialized = await send("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo });
+    expect(initialized.serverInfo.name).toBe("chorn-planet-wondergate-content");
+    const { tools } = await send("tools/list", {}, grant.headers, true);
+    expect(tools).toHaveLength(19);
+    const readonly = await send("tools/list", {}, dot);
+    expect(readonly.tools).toHaveLength(8);
+    expect(readonly.tools.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint)).toBe(true);
+    const capabilities = (await invoke("get_connect_capabilities", { domain: "content" }, dot)).structuredContent;
+    expect(capabilities).toMatchObject({ canonical_resource: target, active_domain: "content", registered_tool_count: 8 });
+    expect(capabilities.content_contract.schedule).toContain("Asia/Bangkok");
+    expect(capabilities.tools.map(({ name }: { name: string }) => name)).toEqual(
+      readonly.tools.map(({ name }: { name: string }) => name),
+    );
+    expect((await invoke("get_content_plan", {}, dot)).structuredContent).toEqual(await (await api("/v1/content")).json());
+    expect((await invoke("list_content_schedule", { day: "wed" }, readGrant.headers)).structuredContent)
+      .toEqual(await (await api("/v1/content/schedule?day=wed")).json());
+
+    const slot = { day: "wed", time: "08:00", content_id: "life" };
+    const create = { name: "create_content_schedule_slot", arguments: { slot } };
+    expect((await request("tools/call", create, readGrant.headers, true)).status).toBe(403);
+    const created = await invoke(create.name, create.arguments);
+    expect(created.isError).toBe(false);
+    const routePath = "/v1/content/schedule/wed/08:00";
+    expect(created.structuredContent).toEqual(await (await api(routePath)).json());
+    const { version } = created.structuredContent.data;
+    expect((await invoke("delete_content_schedule_slot", { day: slot.day, time: slot.time, version })).isError).toBe(false);
+    expect((await api(routePath)).status).toBe(404);
+  });
+});
+
 describe("Wondergate Music", () => {
   const path = "/wondergate/music";
   const target = `${origin}${path}`;
@@ -1690,7 +1740,7 @@ describe("Wondergate Phase 1 People", () => {
     const definitions = canonicalTools(bindings);
     const names = definitions.map(({ name }) => name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(39);
+    expect(names).toHaveLength(57);
     for (const endpoint of Object.values(mcpEndpoints)) {
       const count = selectEndpointTools(definitions, endpoint).length + 1;
       if (endpoint.maxTools !== null) expect(count).toBeLessThanOrEqual(28);
