@@ -6,6 +6,11 @@ export interface AppEnv {
   DRAMA_ASSET_BUCKET?: R2Bucket;
   DRAMA_WRITES: DurableObjectNamespace<DramaWrites>;
   API_TOKEN: string;
+  HUB_URL?: string;
+  HUB_JOB_TOKEN?: string;
+  HUB_CALLBACK_TOKEN?: string;
+  HUB_ACCESS_CLIENT_ID?: string;
+  HUB_ACCESS_CLIENT_SECRET?: string;
   MCP_PUBLIC_ORIGIN?: string;
   MCP_DIAGNOSTICS?: string;
   OAUTH_KV: KVNamespace;

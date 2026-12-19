@@ -7,6 +7,7 @@ import { errorPayload, isApiError } from "./lib/errors";
 import { requestId } from "./lib/http";
 import { healthRoutes } from "./routes/health";
 import { buildWebpRoutes } from "./routes/build-webp";
+import { dispatchHubJobs, dramaHubCallbacks } from "./services/drama-hub";
 import { peopleRoutes } from "./routes/people";
 import { songRoutes } from "./routes/songs";
 import { dramaTrailerAlias, dramaTrailerPath, dramaTrailerRoutes, existingDramaTrailerPath } from "./routes/drama-trailers";
@@ -32,6 +33,7 @@ app.use(`${existingDramaTrailerPath}/*`, requireBearer);
 
 app.route("/health", healthRoutes);
 app.route("/v1/build_webp", buildWebpRoutes);
+app.route("/", dramaHubCallbacks);
 app.route("/v1/people", peopleRoutes);
 app.route("/v1/songs", songRoutes);
 app.route(dramaTrailerPath, dramaTrailerRoutes);
@@ -81,4 +83,8 @@ app.onError((error, c) => {
   );
 });
 
-export default app;
+export default Object.assign(app, {
+  scheduled(_controller: ScheduledController, env: AppContext["Bindings"], ctx: ExecutionContext) {
+    ctx.waitUntil(dispatchHubJobs(env));
+  },
+});

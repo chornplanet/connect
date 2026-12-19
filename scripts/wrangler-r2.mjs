@@ -30,10 +30,17 @@ const dataBucket = bucketName("R2_DATA_BUCKET", "connect-local-test");
 const assetBucket = bucketName("R2_ASSET_BUCKET", "connect-assets-local-test");
 if (dataBucket === assetBucket) throw new Error("Use distinct R2 data and asset buckets.");
 
+function localS3(kind) {
+  if (mode !== "dev" || (process.env.LOCAL_R2_S3 ?? local.LOCAL_R2_S3) !== "1") return {};
+  return {
+    local_dev: { experimental_s3_credentials: { accessKeyId: `local-${kind}`, secretAccessKey: `local-${kind}-secret` } },
+  };
+}
+
 const marker = '"r2_buckets": []';
 const bindings = `"r2_buckets": ${JSON.stringify([
-  { binding: "DRAMA_CONTENT_BUCKET", bucket_name: dataBucket },
-  { binding: "DRAMA_ASSET_BUCKET", bucket_name: assetBucket },
+  { binding: "DRAMA_CONTENT_BUCKET", bucket_name: dataBucket, ...localS3("data") },
+  { binding: "DRAMA_ASSET_BUCKET", bucket_name: assetBucket, ...localS3("asset") },
 ])}`;
 const source = readFileSync("wrangler.jsonc", "utf8");
 if (!source.includes(marker)) throw new Error("The R2 binding placeholder is missing from wrangler.jsonc.");

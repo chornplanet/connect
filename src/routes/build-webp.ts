@@ -7,7 +7,10 @@ import {
   completedWebpTrailers, eligibleWebpTrailers, webpResult, webpUnavailable, type WebpCleanupResult, type WebpResult,
 } from "../services/drama-webp.service";
 import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
-import { claimWebpJob, finishWebpJob, getWebpLease, queueWebpJob, readWebpJob } from "../services/drama-webp-jobs";
+import {
+  claimWebpJob, finishWebpJob, getWebpLease, queueHubJob, queueWebpJob, readWebpJob, retryHubCleanup,
+} from "../services/drama-webp-jobs";
+import { requireHubConfig, scheduleHubDispatch } from "../services/drama-hub";
 import type { AppContext, AppEnv } from "../types/env";
 
 export const buildWebpRoutes = new Hono<AppContext>();
@@ -24,23 +27,27 @@ function requireWebpStorage(env: AppEnv) {
 async function start(c: Context<AppContext>) {
   const env = c.env;
   requireWebpStorage(env);
+  if (env.HUB_URL) requireHubConfig(env);
   const { trailer } = parseParams(c, trailerParams);
   const eligible = await eligibleWebpTrailers(env.DB, trailer);
   const results: WebpResult[] = [];
   for (const { drama_trailer_id: id, year, is_base_png } of eligible) {
     let result: WebpResult;
     try {
-      if (is_base_png) {
+      if (is_base_png && !env.HUB_URL) {
         result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id));
       } else {
         const directory = `drama/life-story-${year + 543}/${id}`;
         const manifests = await Promise.all(["image", "video"].map((kind) =>
           env.DRAMA_CONTENT_BUCKET!.head(`${directory}/${kind}.json`)));
-        if (manifests.some((object) => !object?.size || object.customMetadata?.deleted_at)) continue;
+        if (manifests.some((object) => !object?.size || object.customMetadata?.deleted_at)) {
+          if (!is_base_png) continue;
+          throw new Error("Missing media manifest");
+        }
         result = { ...webpResult(id), status: "pending_upload" };
       }
       if (result.status === "pending_upload") {
-        const job = await queueWebpJob(env.DB, id, year);
+        const job = env.HUB_URL ? await queueHubJob(env.DB, id, year, "build") : await queueWebpJob(env.DB, id, year);
         if (job) result.job_status = job.status;
       }
     } catch {
@@ -57,11 +64,19 @@ async function start(c: Context<AppContext>) {
     }
     results.push(result);
   }
+  if (env.HUB_URL) {
+    for (const { drama_trailer_id: id, year } of await retryHubCleanup(env.DB, trailer)) {
+      const job = await queueHubJob(env.DB, id, year, "cleanup");
+      results.push({ ...webpResult(id), status: "pending_cleanup", is_created_webp_open_graph: true, job_status: job?.status });
+    }
+    if (results.length) scheduleHubDispatch(c);
+  }
   return c.json({
     data: {
       eligible: results.length,
       completed: results.filter(({ status }) => status === "completed").length,
       pending_upload: results.filter(({ status }) => status === "pending_upload").length,
+      ...(env.HUB_URL && { pending_cleanup: results.filter(({ status }) => status === "pending_cleanup").length }),
       failed: results.filter(({ status }) => status === "failed").length,
       results,
     },
@@ -93,13 +108,19 @@ async function reportJob(c: Context<AppContext>) {
 async function cleanImages(c: Context<AppContext>) {
   const env = c.env;
   requireWebpStorage(env);
+  if (env.HUB_URL) requireHubConfig(env);
   const { trailer } = parseParams(c, trailerParams);
   const eligible = await completedWebpTrailers(env.DB, trailer);
   const results: WebpCleanupResult[] = [];
-  for (const { drama_trailer_id: id } of eligible) {
+  for (const { drama_trailer_id: id, year } of eligible) {
     let result: WebpCleanupResult;
     try {
-      result = await unwrapDramaWrite(dramaWriter(env, id).cleanBaseImages(id));
+      if (env.HUB_URL) {
+        const job = await queueHubJob(env.DB, id, year, "standalone_cleanup");
+        result = { drama_trailer_id: id, status: job ? "pending_cleanup" : "skipped", removed: 0, already_absent: 0 };
+      } else {
+        result = await unwrapDramaWrite(dramaWriter(env, id).cleanBaseImages(id));
+      }
     } catch {
       result = {
         drama_trailer_id: id, status: "failed", removed: 0, already_absent: 0,
@@ -113,12 +134,14 @@ async function cleanImages(c: Context<AppContext>) {
     }
     results.push(result);
   }
+  if (env.HUB_URL && eligible.length) scheduleHubDispatch(c);
   return c.json({
     data: {
       eligible: eligible.length,
       cleaned: results.filter(({ status }) => status === "cleaned").length,
       skipped: results.filter(({ status }) => status === "skipped").length,
       failed: results.filter(({ status }) => status === "failed").length,
+      ...(env.HUB_URL && { pending_cleanup: results.filter(({ status }) => status === "pending_cleanup").length }),
       removed: results.reduce((total, result) => total + result.removed, 0),
       results,
     },
@@ -135,6 +158,7 @@ buildWebpRoutes.get("/jobs/:trailer", async (c) => {
 });
 buildWebpRoutes.post("/jobs/claim", async (c) => {
   requireWebpStorage(c.env);
+  if (c.env.HUB_URL) return c.json({ data: null });
   return c.json({ data: await claimWebpJob(c.env.DB) });
 });
 buildWebpRoutes.post("/jobs/:trailer/report", reportJob);

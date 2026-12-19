@@ -54,8 +54,8 @@ export class DramaWrites extends DurableObject<AppEnv> {
     return this.run(() => verifyDramaWebp(this.env, id, preflightYear));
   }
 
-  cleanBaseImages(id: string) {
-    return this.run(() => cleanDramaBaseImages(this.env, id));
+  cleanBaseImages(id: string, expectedYear?: number) {
+    return this.run(() => cleanDramaBaseImages(this.env, id, expectedYear));
   }
 
   createPageContent(identity: DramaPageIdentity, document: DramaPageDocument) {

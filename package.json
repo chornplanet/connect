@@ -7,11 +7,9 @@
   "scripts": {
     "dev": "node scripts/wrangler-r2.mjs dev",
     "build": "node scripts/wrangler-r2.mjs build && wrangler deploy --config wrangler.data-gateway.jsonc --dry-run --outdir dist/data-gateway",
-    "build:webp": "node scripts/stage-drama-webp.mjs",
-    "clean:webp": "node scripts/clean-drama-drive.mjs",
     "deploy": "node scripts/wrangler-r2.mjs deploy",
     "check": "tsc -p tsconfig.worker.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "test": "node --test tests/clean-drama-drive.node.mjs tests/stage-drama-webp.node.mjs && vitest run",
+    "test": "vitest run",
     "test:watch": "vitest",
     "db:migrate:local": "wrangler d1 migrations apply chornplanet --local && node prepare_name_keys.ts apply-local",
     "db:migrate:remote": "wrangler d1 migrations apply chornplanet --remote"
