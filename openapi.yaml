@@ -2005,7 +2005,13 @@ paths:
       description: >
         For active trailers with is_created_webp_open_graph true, Hub removes verified local media.
         Connect then rechecks the uploaded variants and removes any remaining R2 base PNGs.
-        Use the job status endpoint to follow progress. The trailer-scoped path processes only the specified trailer.
+        Use the job status endpoint to follow progress. Repeating the request after successful standalone cleanup
+        returns completed_cleanup without queuing another job. The trailer-scoped path processes only the specified trailer.
+      parameters:
+        - name: force
+          in: query
+          schema: { type: boolean, default: false }
+          description: Queue a new Hub cleanup even if standalone cleanup previously completed. Active jobs are not replaced.
       responses:
         "200":
           description: Cleanup summary, including individual trailer failures and already-clean trailers.
@@ -2022,6 +2028,7 @@ paths:
                       eligible: { type: integer, minimum: 0 }
                       cleaned: { type: integer, minimum: 0 }
                       pending_cleanup: { type: integer, minimum: 0 }
+                      completed_cleanup: { type: integer, minimum: 0 }
                       skipped: { type: integer, minimum: 0 }
                       failed: { type: integer, minimum: 0 }
                       removed: { type: integer, minimum: 0 }
@@ -2032,7 +2039,7 @@ paths:
                           required: [drama_trailer_id, status, removed, already_absent]
                           properties:
                             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
-                            status: { type: string, enum: [cleaned, skipped, failed, pending_cleanup] }
+                            status: { type: string, enum: [cleaned, skipped, failed, pending_cleanup, completed_cleanup] }
                             removed: { type: integer, minimum: 0 }
                             already_absent: { type: integer, minimum: 0 }
                             error:

@@ -87,8 +87,32 @@ it("dispatches build and cleanup, ignores repeated callbacks, and retries failed
 
     expect(await (await post(`${endpoint}/clean_images/${id}`)).json()).toMatchObject({ data: { pending_cleanup: 1 } });
     const standalone = dispatched("local_clean_images", "standalone_cleanup");
+    const dispatches = fetchHub.mock.calls.length;
+    expect(await (await post(`${endpoint}/clean_images/${id}?force=true`)).json()).toMatchObject({
+      data: { pending_cleanup: 1, completed_cleanup: 0, results: [{ status: "pending_cleanup" }] },
+    });
+    expect(fetchHub).toHaveBeenCalledTimes(dispatches);
     expect((await report(standalone)).status).toBe(204);
     expect(await status()).toMatchObject({ status: "completed", hub_phase: "standalone_cleanup" });
+
+    for (const path of [`${endpoint}/clean_images/${id}`, `${endpoint}/clean_images`]) {
+      expect(await (await post(path)).json()).toMatchObject({
+        data: { pending_cleanup: 0, completed_cleanup: 1, results: [{ drama_trailer_id: id, status: "completed_cleanup" }] },
+      });
+    }
+    expect(fetchHub).toHaveBeenCalledTimes(dispatches);
+    expect(await status()).toMatchObject({ status: "completed" });
+
+    expect(await (await post(`${endpoint}/clean_images/${id}?force=true`)).json()).toMatchObject({
+      data: { pending_cleanup: 1, completed_cleanup: 0 },
+    });
+    const forced = dispatched("local_clean_images", "standalone_cleanup");
+    expect(forced.job_id).not.toBe(standalone.job_id);
+    expect((await report(forced, "CLEAN_LOCAL_FAILED")).status).toBe(204);
+    expect(await (await post(`${endpoint}/clean_images/${id}`)).json()).toMatchObject({
+      data: { pending_cleanup: 1, completed_cleanup: 0 },
+    });
+    expect(dispatched("local_clean_images", "standalone_cleanup").job_id).not.toBe(forced.job_id);
   } finally {
     vi.unstubAllGlobals();
   }
