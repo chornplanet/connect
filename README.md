@@ -1217,148 +1217,62 @@ that only finds existing JSON does not regenerate `story.txt`. The parent
 site's legacy reader and published files remain in place until a separately
 verified site cutover.
 
-# Build Webp on WSL
+## Drama media workflow
 
-For local development, copy `.dev.vars.example` to `.dev.vars` if it does not
-exist and set `API_TOKEN` to a random secret (`openssl rand -hex 32`). There is
-no `API_KEY` for this workflow. The local runner reads the same `API_TOKEN`
-from `.dev.vars` that `pnpm dev` uses.
+Send the production batch requests to `https://connect.chornplanet.com` with
+the Connect API bearer and no body:
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /v1/build_webp/start` | Hub generates missing WebP and Open Graph variants and uploads them and the required intro MP4. Connect verifies R2, writes generation markers, regenerates the Drama overview, and cleans R2 base PNGs. It then calls Hub for local cleanup automatically. |
+| `POST /v1/build_webp/clean_images` | Hub cleans verified leftovers for completed trailers. Connect then completes any remaining R2 base PNG cleanup. No encoding or upload is requested. |
+| `GET /v1/build_webp/jobs/<trailer-slug>` | Shows `status`, the current `hub_phase`, and `detail` on failure. `completed` means the whole job succeeded, including local cleanup. The trailer's separate D1 readiness flag can become true earlier. |
+
+POST responses summarize accepted work, including `pending_upload` and
+`pending_cleanup`. Repeat the same POST after fixing a failed job. Connect
+retries unacknowledged dispatches each minute; Hub retries unacknowledged
+callbacks from its SQLite state. If Hub reports `LOCAL_MOUNT_UNAVAILABLE`,
+restore the WSL mount and retry. If local cleanup reports a failure, compare
+the retained local files with their corresponding R2 objects before retrying.
+
+### Local integration
+
+Follow the [Hub README](https://github.com/chornplanet/hub#develop-in-wsl) for
+the disposable media root and `.env`. In Connect, set `HUB_URL=http://127.0.0.1:8787`
+in `.dev.vars` and match the two Hub bearer values. Run:
 
 ```sh
 pnpm db:migrate:local
-pnpm dev --port 8787
-# In a second WSL terminal, from the Connect checkout:
-pnpm build:webp --watch --local
+LOCAL_R2_S3=1 pnpm dev --port 8788 --test-scheduled
 ```
 
-Register the trailer and its content in local Connect first so the local R2
-manifests exist. In your API client, set `Authorization: Bearer <API_TOKEN>`
-to the value in `.dev.vars` and send the POST without a body:
+Register a fixture trailer and its Thai content at `http://127.0.0.1:8788`,
+then call the same media endpoints on that local Connect instance. The
+existing trailer-scoped POST variants remain available for targeted testing.
 
-```http
-POST http://127.0.0.1:8787/v1/build_webp/start/<trailer-slug>
-GET  http://127.0.0.1:8787/v1/build_webp/jobs/<trailer-slug>
-```
+### Production cutover
 
-For production, set `API_TOKEN` to the production Connect Bearer token in the
-runner's environment, configure `R2_DATA_BUCKET` and `R2_ASSET_BUCKET`, and run
-`pnpm build:webp --watch` in WSL with Wrangler authenticated to the production
-account. Wrangler authorization is separate from `API_TOKEN`. Send the same POST
-to `https://connect.chornplanet.com`. Keep the runner active and Drive mounted.
-The runner checks the 12 source PNGs and `video/short.intro.mp4`, generates and
-uploads missing media, and requests finalization automatically. If a job fails
-due to missing inputs, fix the reported paths and send the same POST to retry.
+After explicit approval, deploy and verify the Access-protected Hub first.
+Pause media submissions, let the legacy WSL runner finish active jobs, and
+stop it before enabling Hub. Review pending D1 migrations, record a recovery
+bookmark, and apply the approved migrations including `0023`. Deploy checked
+Connect `main` using the usual Worker deployment procedure. Configure:
 
-## Manual staging and upload
+- `HUB_URL=https://hub.chornplanet.com`
+- `HUB_JOB_TOKEN` and `HUB_CALLBACK_TOKEN`, matching the two distinct Hub values
+- `HUB_ACCESS_CLIENT_ID` and `HUB_ACCESS_CLIENT_SECRET` from the Hub Access policy
 
-`pnpm build:webp` reads eligibility from Cloudflare D1 and the variant paths,
-dimensions, and quality from R2 `image.json`. Eligibility requires an active
-trailer with
-`is_base_png = true` and `is_created_webp_open_graph = false`. These fields are
-read-only in trailer responses. Migration `0016` defaults both to false and
-backfills the reviewed IDs 1–6 and 1–4, respectively. An operator marks the
-base PNGs ready after verifying the inputs.
+Set the tokens through the Worker secrets store. Stage and review the Worker
+version before switching production traffic. Verify Connect health and auth,
+run the approved media batch, and follow the per-trailer jobs until complete.
+Spot-check manifest markers, uploaded asset types, readiness, the Drama
+overview, and verified local cleanup. Run standalone cleanup again to verify
+the completed job is safe to repeat.
 
-Run the command in WSL with `uv`, Wrangler authentication and the configured
-`R2_DATA_BUCKET` and `R2_ASSET_BUCKET`. The encoder reads base PNGs from
-`G:\My Drive\Chorn Planet\drama` (`/mnt/g/My Drive/Chorn Planet/drama`).
-For existing 2569 sources it also recognizes the older yearless trailer
-directories and Classroom's `square/s.square.png`. Pillow fits images inside
-the manifest dimensions and writes the WebP and Open Graph PNG under the
-same Drive root using the **full R2 key**, for example:
-
-```text
-G:\My Drive\Chorn Planet\drama\life-story-2569\the-missing-sky\desktop\open_graph\d.default.png
-```
-
-The builder reads R2 manifest JSON in memory and checks existing output
-metadata. It reads no image bytes from R2 and preserves existing local output
-files. Without `--upload`, it only stages derived images on Drive.
-
-To stage and upload one trailer in the same run, use
-`pnpm build:webp --upload --trailer <trailer-slug>`. Put the intro MP4 on Drive
-at the full key from R2 `video.json` (for example,
-`drama/life-story-2569/one-vote-for-tomorrow/video/short.intro.mp4`); keep it
-under a `video` directory, not `vdo`. The command stages the missing image
-variants, then uploads the staged variants and intro MP4 with their respective
-content types. Valid objects already in R2 are skipped. Each local source is
-checked independently, so a missing or invalid intro MP4 does not block
-uploading valid image variants; review the JSON `uploaded`, `already_uploaded`,
-and `failed` counts, fix any reported file, and rerun to upload only what is
-still missing. If an upload stops partway through, rerun it to upload the
-remaining files.
-
-For manual R2 inspection, use `wrangler r2 object get --remote --pipe` so
-Wrangler does not create a directory tree in the checkout. For manual uploads,
-use the same R2 keys and `image/webp`, `image/png`, or `video/mp4` content types.
-
-After uploading, call `POST /v1/build_webp/start` with the Connect Bearer token
-and no request body. For each eligible trailer, Connect verifies all image
-variants and the intro MP4 in R2, records `is_generated: true` in `image.json`,
-and regenerates `drama/overview.json` using the same logic as
-`POST /v1/drama/overview`. Only after the overview is saved does it mark and
-delete the trailer's R2 base PNGs and set the D1 completion flag. Review
-`pending_upload` and `failed` in the `200` response; retry the same request
-after resolving a missing upload, overview error, or interrupted cleanup.
-
-For standalone cleanup of already-completed trailers, call
-`POST /v1/build_webp/clean_images` with the same Bearer token and no body.
-For active trailers with verified variants, Connect rechecks the R2 variants,
-records `is_remove: true` on the base records in `R2_DATA_BUCKET`'s `image.json`,
-and deletes the base PNGs from `R2_ASSET_BUCKET`. This includes Classroom's
-legacy `square/s.square.png`. Review `failed` in the response and retry any
-unfinished cleanup. Image readiness ignores a base PNG marked `is_remove`;
-use the asset-readiness endpoint to refresh the separate image/video checks.
-
-From WSL, run `pnpm clean:webp --dry-run` to preview G: Drive cleanup, then
-`pnpm clean:webp --apply` to remove the files. The command selects active D1
-trailers with `is_created_webp_open_graph = true`, cleans their WebP, Open Graph
-PNG, and MP4 files under `drama/life-story-<year>/<slug>`, and prunes empty
-subdirectories and trailer directories. It keeps base PNGs and leaves `ep2/`
-alone. Run it after the required media are in R2 and keep the local base PNGs
-for future builds.
-
-For one trailer, set `API_TOKEN` to the production Connect Bearer token and
-`R2_ASSET_BUCKET` to the production asset bucket, then run
-`pnpm clean:webp --apply --trailer <trailer-slug>` from WSL. It calls the
-trailer-scoped `/v1/build_webp/start/<trailer-slug>` and
-`/v1/build_webp/clean_images/<trailer-slug>` with the same token. It cleans Drive
-files only after the D1 completion flag is true and the R2 cleanup succeeds.
-Local files whose type, size or checksum cannot be matched to R2 are retained
-and reported. Use `--dry-run --trailer <trailer-slug>` to preview local
-candidates for a completed trailer without calling either POST.
-
-Use `pnpm build` for the Connect and data-gateway dry runs and
-`uv run --project image-processing --locked python -m unittest discover -s tests -p test_build_webp.py`
-for the encoder tests.
-
-### Initial production cutover
-
-1. After explicit approval, verify the six IDs and slugs in `0016`, confirm
-   the pending D1 migration, and take a private D1 snapshot and recovery
-   bookmark. Apply `pnpm db:migrate:remote`, verify the new flags, and deploy
-   `pnpm run deploy` from verified `main`. Verify health and authenticated reads.
-2. To normalize the existing manifests, set `CLOUDFLARE_ACCOUNT_ID`,
-   `R2_DATA_BUCKET`, and `R2_ASSET_BUCKET` for
-   the verified target. Use R2 S3 credentials scoped to those buckets through
-   the standard AWS credential chain. Run
-   `uv run scripts/normalize-drama-media.py --dry-run`, then, in the
-   approved window, `uv run scripts/normalize-drama-media.py --apply --backup-dir <new-private-directory>`.
-   Choose a backup directory outside any Git checkout. The script backs up
-   the six image and six video manifests, checks existing output metadata, and conditionally
-   removes `regenerate` from the image manifests, and sets `is_generated`
-   for verified targets. It confirms the video manifests have no
-   `regenerate` and leaves them untouched.
-3. Run `pnpm build:webp` and manually upload the outputs. Call
-   `POST /v1/build_webp/start` and verify trailers 5 and 6 each have
-   37 marked and decodable variants, with the expected format, fitted
-   dimensions and content types. Verify their D1 completion flags, a repeat
-   call with no eligible trailers, sample public asset responses, and
-   image readiness through the existing trailer endpoint.
-
-If reverting to a Connect release that still requires `regenerate`, pause
-writes and restore the backed-up image manifests before resuming service.
-The migration adds columns and does not require dropping them for a rollback.
+The polling routes are retained for cutover rollback. For rollback, pause
+new jobs and drain Hub work where possible before removing `HUB_URL` or
+rolling back the Worker. Resume the legacy runner from its previous checkout
+only after Hub is stopped. Migration `0023` is additive and can stay applied.
 
 ## Drama Pages
 

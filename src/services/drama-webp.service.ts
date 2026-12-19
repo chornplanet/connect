@@ -10,7 +10,7 @@ export function webpUnavailable() {
 
 export type WebpResult = {
   drama_trailer_id: string;
-  status: "completed" | "pending_upload" | "failed" | "skipped";
+  status: "completed" | "pending_upload" | "pending_cleanup" | "failed" | "skipped";
   existing: number;
   missing: number;
   failed: number;
@@ -32,10 +32,10 @@ const eligibility = "deleted_at IS NULL AND is_base_png = 1 AND is_created_webp_
 const cleanupEligibility = "deleted_at IS NULL AND is_created_webp_open_graph = 1";
 
 async function selectWebpTrailers(db: D1Database, condition: string, trailer?: string) {
-  const sql = `SELECT drama_trailer_id FROM drama_trailers WHERE ${condition}`;
+  const sql = `SELECT drama_trailer_id, year FROM drama_trailers WHERE ${condition}`;
   const query = trailer === undefined ? db.prepare(`${sql} ORDER BY id`)
     : db.prepare(`${sql} AND drama_trailer_id = ? ORDER BY id`).bind(trailer);
-  return (await query.all<{ drama_trailer_id: string }>()).results;
+  return (await query.all<{ drama_trailer_id: string; year: number }>()).results;
 }
 
 export async function eligibleWebpTrailers(db: D1Database, trailer?: string) {
@@ -196,19 +196,21 @@ export async function verifyDramaWebp(env: AppEnv, id: string, preflightYear?: n
 
 export type WebpCleanupResult = {
   drama_trailer_id: string;
-  status: "cleaned" | "skipped" | "failed";
+  status: "cleaned" | "skipped" | "failed" | "pending_cleanup";
   removed: number;
   already_absent: number;
   error?: { code: string; message: string };
 };
 
 // Runs in the same per-trailer coordinator as verification and content writes.
-export async function cleanDramaBaseImages(env: AppEnv, id: string): Promise<WebpCleanupResult> {
+export async function cleanDramaBaseImages(env: AppEnv, id: string, expectedYear?: number): Promise<WebpCleanupResult> {
   const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets } = env;
   if (!data || !assets) throw webpUnavailable();
   const row = await env.DB.prepare(`SELECT year FROM drama_trailers WHERE drama_trailer_id = ? AND ${cleanupEligibility}`)
     .bind(id).first<{ year: number }>();
-  if (!row) return { drama_trailer_id: id, status: "skipped", removed: 0, already_absent: 0 };
+  if (!row || (expectedYear !== undefined && row.year !== expectedYear)) {
+    return { drama_trailer_id: id, status: "skipped", removed: 0, already_absent: 0 };
+  }
   return cleanVerifiedBaseImages(data, assets, id, row.year);
 }
 

@@ -2,6 +2,11 @@
 # Generate one with: openssl rand -hex 32
 API_TOKEN=replace-with-a-long-random-token
 
+# For Hub integration, use the same per-direction tokens as Hub's .env.
+# HUB_URL=http://127.0.0.1:8787
+# HUB_JOB_TOKEN=replace-with-a-separate-long-random-token
+# HUB_CALLBACK_TOKEN=replace-with-another-long-random-token
+
 # Optional local MCP settings. Keep this key distinct from API_TOKEN.
 # MCP_DOT_READ_TOKEN=replace-with-a-separate-long-random-token
 # MCP_PUBLIC_ORIGIN=http://127.0.0.1:8787
