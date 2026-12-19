@@ -1229,8 +1229,11 @@ the Connect API bearer and no body:
 | `GET /v1/build_webp/jobs/<trailer-slug>` | Shows `status`, the current `hub_phase`, and `detail` on failure. `completed` means the whole job succeeded, including local cleanup. The trailer's separate D1 readiness flag can become true earlier. |
 
 POST responses summarize accepted work, including `pending_upload` and
-`pending_cleanup`. Repeat the same POST after fixing a failed job. Connect
-retries unacknowledged dispatches each minute; Hub retries unacknowledged
+`pending_cleanup`. Repeating `clean_images` after a standalone cleanup
+succeeds returns `completed_cleanup` without starting a new job. Use
+`?force=true` to clean again if new local leftovers were added. Repeat the
+same POST after fixing a failed job. Connect retries unacknowledged
+dispatches each minute; Hub retries unacknowledged
 callbacks from its SQLite state. If Hub reports `LOCAL_MOUNT_UNAVAILABLE`,
 restore the WSL mount and retry. If local cleanup reports a failure, compare
 the retained local files with their corresponding R2 objects before retrying.

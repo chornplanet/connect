@@ -111,13 +111,20 @@ async function cleanImages(c: Context<AppContext>) {
   if (env.HUB_URL) requireHubConfig(env);
   const { trailer } = parseParams(c, trailerParams);
   const eligible = await completedWebpTrailers(env.DB, trailer);
+  const force = c.req.query("force") === "true";
   const results: WebpCleanupResult[] = [];
   for (const { drama_trailer_id: id, year } of eligible) {
     let result: WebpCleanupResult;
     try {
       if (env.HUB_URL) {
-        const job = await queueHubJob(env.DB, id, year, "standalone_cleanup");
-        result = { drama_trailer_id: id, status: job ? "pending_cleanup" : "skipped", removed: 0, already_absent: 0 };
+        const job = await queueHubJob(env.DB, id, year, "standalone_cleanup", force);
+        let status: WebpCleanupResult["status"] = "skipped";
+        if (job) {
+          status = job.status === "completed" && job.hub_phase === "standalone_cleanup"
+            ? "completed_cleanup"
+            : "pending_cleanup";
+        }
+        result = { drama_trailer_id: id, status, removed: 0, already_absent: 0 };
       } else {
         result = await unwrapDramaWrite(dramaWriter(env, id).cleanBaseImages(id));
       }
@@ -134,14 +141,18 @@ async function cleanImages(c: Context<AppContext>) {
     }
     results.push(result);
   }
-  if (env.HUB_URL && eligible.length) scheduleHubDispatch(c);
+  const pendingCleanup = results.filter(({ status }) => status === "pending_cleanup").length;
+  if (pendingCleanup) scheduleHubDispatch(c);
   return c.json({
     data: {
       eligible: eligible.length,
       cleaned: results.filter(({ status }) => status === "cleaned").length,
       skipped: results.filter(({ status }) => status === "skipped").length,
       failed: results.filter(({ status }) => status === "failed").length,
-      ...(env.HUB_URL && { pending_cleanup: results.filter(({ status }) => status === "pending_cleanup").length }),
+      ...(env.HUB_URL && {
+        pending_cleanup: pendingCleanup,
+        completed_cleanup: results.filter(({ status }) => status === "completed_cleanup").length,
+      }),
       removed: results.reduce((total, result) => total + result.removed, 0),
       results,
     },

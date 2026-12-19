@@ -196,7 +196,7 @@ export async function verifyDramaWebp(env: AppEnv, id: string, preflightYear?: n
 
 export type WebpCleanupResult = {
   drama_trailer_id: string;
-  status: "cleaned" | "skipped" | "failed" | "pending_cleanup";
+  status: "cleaned" | "skipped" | "failed" | "pending_cleanup" | "completed_cleanup";
   removed: number;
   already_absent: number;
   error?: { code: string; message: string };

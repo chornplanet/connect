@@ -73,7 +73,7 @@ export type HubJob = {
   hub_dispatch_at: number;
 };
 
-export async function queueHubJob(db: D1Database, id: string, year: number, phase: HubPhase) {
+export async function queueHubJob(db: D1Database, id: string, year: number, phase: HubPhase, force = false) {
   const now = Date.now();
   const ready = phase === "build" ? 0 : 1;
   await db.prepare(`INSERT INTO drama_webp_jobs
@@ -89,8 +89,13 @@ export async function queueHubJob(db: D1Database, id: string, year: number, phas
       detail = NULL, lease_id = NULL, lease_until = NULL
     WHERE drama_webp_jobs.year <> excluded.year
       OR drama_webp_jobs.hub_phase IS NULL
-      OR drama_webp_jobs.status <> 'running'`)
-    .bind(now, phase, crypto.randomUUID(), now, id, year, ready).run();
+       OR (drama_webp_jobs.status <> 'running' AND (
+         drama_webp_jobs.status <> 'completed'
+         OR drama_webp_jobs.hub_phase <> 'standalone_cleanup'
+         OR excluded.hub_phase <> 'standalone_cleanup'
+         OR ?
+       ))`)
+    .bind(now, phase, crypto.randomUUID(), now, id, year, ready, Number(force)).run();
   return readWebpJob(db, id);
 }
 
