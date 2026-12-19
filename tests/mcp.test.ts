@@ -1048,6 +1048,27 @@ describe("Wondergate Drama Trailers", () => {
       name: "get_drama_trailer", arguments: { drama_trailer_id },
     }, grant.headers));
     expect(result.result.structuredContent).toEqual(await (await api(`/v1/drama/trailers/${drama_trailer_id}`)).json());
+    expect(result.result.structuredContent.data.drama_trailer).toMatchObject({
+      content_id: "life", sub_category_id: "disaster-and-recovery", category: "Life",
+      sub_category: "Disaster & Recovery", publish_date: null,
+    });
+    const listed = await responseBody(await send("tools/call", {
+      name: "list_drama_trailers",
+      arguments: { content_id: "life", sub_category_id: "disaster-and-recovery", sort: "id", order: "desc", limit: 1 },
+    }, dot));
+    expect(listed.result.structuredContent.data).toContainEqual(result.result.structuredContent.data);
+    const updated = await responseBody(await send("tools/call", {
+      name: "update_drama_trailer", arguments: { drama_trailer_id, version: 1, patch: { publish_date: "2026-12-20" } },
+    }, grant.headers));
+    expect(updated.result.structuredContent).toMatchObject({
+      data: { drama_trailer: { publish_date: "2026-12-20" }, meta: { version: 2 } },
+    });
+    const stats = await responseBody(await send("tools/call", {
+      name: "get_drama_trailer_statistics", arguments: {},
+    }, dot));
+    expect(stats.result.structuredContent.data.by_sub_category).toContainEqual({
+      content_id: "life", sub_category_id: "disaster-and-recovery", sub_category: "Disaster & Recovery", count: expect.any(Number),
+    });
   });
 });
 

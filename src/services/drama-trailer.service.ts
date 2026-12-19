@@ -13,7 +13,7 @@ import { getSong } from "./song.service";
 
 type Operation = "create" | "update" | "delete" | "restore";
 export type DramaTrailerDataPath = { th: string; en: string; story: string; image: string; video: string };
-type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath };
+type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath; category: string; sub_category: string };
 type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack" | "data_path";
 type Flag = "is_youtube" | "is_tiktok" | "is_web";
 type Readiness = "is_cdn_data" | "is_asset_image" | "is_asset_video" | "is_base_png" | "is_created_webp_open_graph";
@@ -22,18 +22,23 @@ type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  search_key: string;
 };
 
+export const dramaTrailerTaxonomyScope = `FROM drama_trailers AS t
+  JOIN content_categories AS c ON c.content_id = t.content_id
+  JOIN content_subcategories AS s ON s.content_id = t.content_id AND s.sub_category_id = t.sub_category_id`;
+
 const selected = `t.id, t.drama_trailer_id, t.parent_id, t.ep, t.title_th, t.title_en, t.year, t.month, t.original_news_source,
-  t.category, t.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
+  t.content_id, t.sub_category_id, c.short AS category, s.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
   t.soundtrack, t.status, t.is_youtube, t.is_tiktok, t.is_web, t.is_cdn_data,
   t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_created_webp_open_graph,
-  t.version, t.created_at, t.updated_at, t.deleted_at,
+  t.version, t.created_at, t.updated_at, t.deleted_at, t.search_key, t.publish_date,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
    WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role, t.data_path`;
 
 function fromRow(row: Row) {
-  const { version, created_at, updated_at, deleted_at, ...trailer } = row;
+  const { version, created_at, updated_at, deleted_at, search_key: _searchKey, ...trailer } = row;
   return {
     drama_trailer: {
       ...trailer,
@@ -61,13 +66,15 @@ function searchKey(value: string) {
   return normalizeNameKey(value, "");
 }
 
-function columns(trailer: DramaTrailerInput & { ep?: number }) {
+function columns(trailer: DramaTrailerInput & { ep?: number }, previousSearchKey = "") {
   const {
-    title_th, title_en, original_news_source, category, sub_category, inspiration, plot,
+    title_th, title_en, original_news_source, inspiration, plot,
     drama_trailer_id, people_id: _cast, parent_id: _parent, ep: _ep, ...fields
   } = trailer;
+  // Keep the two legacy label terms at their existing positions after edits.
+  const [, , , legacyCategory = "", legacySubcategory = ""] = previousSearchKey.split("\n");
   return {
-    ...fields, title_th, title_en, category, sub_category, inspiration, plot,
+    ...fields, title_th, title_en, inspiration, plot,
     original_news_source: JSON.stringify(original_news_source),
     lead_character_role: JSON.stringify(trailer.lead_character_role),
     genre: JSON.stringify(trailer.genre),
@@ -78,13 +85,13 @@ function columns(trailer: DramaTrailerInput & { ep?: number }) {
     is_web: Number(trailer.is_web),
     title_th_key: searchKey(title_th),
     title_en_key: searchKey(title_en),
-    search_key: [title_th, title_en, drama_trailer_id, category, sub_category, original_news_source.news_summary,
+    search_key: [title_th, title_en, drama_trailer_id, legacyCategory, legacySubcategory, original_news_source.news_summary,
       inspiration, plot].map(searchKey).join("\n"),
   };
 }
 
 function selectTrailer(db: D1Database, id: string) {
-  return db.prepare(`SELECT ${selected} FROM drama_trailers AS t WHERE t.drama_trailer_id = ?`).bind(id);
+  return db.prepare(`SELECT ${selected} ${dramaTrailerTaxonomyScope} WHERE t.drama_trailer_id = ?`).bind(id);
 }
 
 function notFound() {
@@ -114,6 +121,12 @@ function handleWriteError(error: unknown): never {
   }
   if (message.includes("DRAMA_SONG_INACTIVE")) throw invalidSong();
   if (message.includes("DRAMA_PARENT_INACTIVE")) throw invalidParent();
+  if (message.includes("INVALID_CONTENT_CATEGORY")) {
+    throw new ApiError(400, "INVALID_CONTENT_CATEGORY", "content_id must refer to an active category.");
+  }
+  if (message.includes("INVALID_CONTENT_SUBCATEGORY")) {
+    throw new ApiError(400, "INVALID_CONTENT_SUBCATEGORY", "sub_category_id must refer to an active subcategory of content_id.");
+  }
   if (message.includes("DRAMA_LEAD_ROLE_REQUIRED")) {
     throw new ApiError(400, "INVALID_LEAD_CHARACTER_ROLE", "lead_character_role must include Thai and English text.");
   }
@@ -169,10 +182,10 @@ function audit(
   return db.prepare(
     `INSERT INTO drama_trailer_change_log
        (drama_trailer_id, operation, version, snapshot, previous_snapshot, changed_fields, created_at)
-     SELECT drama_trailer_id, ?, version,
-       json_set(?, '$.id', id, '$.data_path', json(data_path), '$.ep', ep),
+     SELECT t.drama_trailer_id, ?, t.version,
+       json_set(?, '$.id', t.id, '$.data_path', json(t.data_path), '$.ep', t.ep, '$.category', c.short, '$.sub_category', s.sub_category),
        ?, ?, ?
-     FROM drama_trailers WHERE drama_trailer_id = ? ${guard}`,
+     ${dramaTrailerTaxonomyScope} WHERE t.drama_trailer_id = ? ${guard}`,
   ).bind(operation, JSON.stringify(trailer), previous && JSON.stringify(previous),
     changedFields && JSON.stringify(changedFields), timestamp, trailer.drama_trailer_id);
 }
@@ -226,7 +239,9 @@ export async function changeDramaTrailer(
   db: D1Database, id: string, expectedVersion: number,
   change: { operation: "update"; patch: DramaTrailerPatch } | { operation: "delete" | "restore" },
 ) {
-  const { drama_trailer: previous, meta } = await getDramaTrailer(db, id, true);
+  const row = await selectTrailer(db, id).first<Row>();
+  if (!row) throw notFound();
+  const { drama_trailer: previous, meta } = fromRow(row);
   const { operation } = change;
   if (meta.version !== expectedVersion) throw conflict(meta.version);
   if (operation === "restore" && meta.deleted_at === null) {
@@ -234,7 +249,7 @@ export async function changeDramaTrailer(
   }
   if (operation !== "restore" && meta.deleted_at !== null) throw notFound();
 
-  const { id: _id, data_path: _dataPath, is_cdn_data: _cdnData,
+  const { id: _id, data_path: _dataPath, category, sub_category, is_cdn_data: _cdnData,
     is_asset_image: _imageReady, is_asset_video: _videoReady,
     is_base_png: _basePng, is_created_webp_open_graph: _webpReady, ep: previousEpisode, ...current } = previous;
   const merged = dramaTrailerInput.safeParse(operation === "update" ? { ...current, ...change.patch } : current);
@@ -258,7 +273,7 @@ export async function changeDramaTrailer(
   }
   const writeIndex = statements.length;
   if (operation === "update") {
-    const stored = columns(next);
+    const stored = columns(next, row.search_key);
     const assignments = Object.keys(stored).map((field) => `${field} = ?`).join(", ");
     const readiness = next.year === current.year ? "" :
       ", is_asset_image = 0, is_asset_video = 0, is_base_png = 0, is_created_webp_open_graph = 0";
@@ -275,14 +290,16 @@ export async function changeDramaTrailer(
     ? (Object.keys(change.patch) as (keyof DramaTrailerPatch)[])
       .filter((field) => JSON.stringify(current[field]) !== JSON.stringify(next[field]))
     : ["deleted_at"];
-  statements.push(audit(db, operation, next, now, { ...current, ep: previousEpisode, id: _id, data_path: _dataPath }, changedFields), selectTrailer(db, id));
+  statements.push(audit(db, operation, next, now, {
+    ...current, category, sub_category, ep: previousEpisode, id: _id, data_path: _dataPath,
+  }, changedFields), selectTrailer(db, id));
 
   try {
     const results = await db.batch<Row>(statements);
-    const row = results.at(-1)?.results[0];
-    if (!row) throw notFound();
-    if (results[writeIndex].meta.changes !== 1) throw conflict(row.version);
-    return fromRow(row);
+    const saved = results.at(-1)?.results[0];
+    if (!saved) throw notFound();
+    if (results[writeIndex].meta.changes !== 1) throw conflict(saved.version);
+    return fromRow(saved);
   } catch (error) {
     handleWriteError(error);
   }
@@ -291,7 +308,7 @@ export async function changeDramaTrailer(
 export async function listDramaTrailers(db: D1Database, query: DramaTrailerList | DramaTrailerSearch) {
   const conditions = [query.include_deleted ? "1 = 1" : "t.deleted_at IS NULL"];
   const bindings: Array<number | string> = [];
-  for (const field of ["year", "month", "category", "sub_category", "status", "is_youtube", "is_tiktok", "is_web"] as const) {
+  for (const field of ["year", "month", "content_id", "sub_category_id", "status", "is_youtube", "is_tiktok", "is_web"] as const) {
     const value = query[field];
     if (value === undefined) continue;
     conditions.push(`t.${field} = ?`);
@@ -307,10 +324,12 @@ export async function listDramaTrailers(db: D1Database, query: DramaTrailerList 
     bindings.push(query.people_id);
   }
   if ("q" in query) {
-    conditions.push("instr(t.search_key, ?) > 0");
     bindings.push(searchKey(query.q));
+    const term = `?${bindings.length}`;
+    conditions.push(`(instr(t.search_key, ${term}) > 0 OR instr(t.content_id, ${term}) > 0 OR instr(t.sub_category_id, ${term}) > 0
+      OR instr(lower(c.short), ${term}) > 0 OR instr(lower(s.sub_category), ${term}) > 0)`);
   }
-  const scope = `FROM drama_trailers AS t WHERE ${conditions.join(" AND ")}`;
+  const scope = `${dramaTrailerTaxonomyScope} WHERE ${conditions.join(" AND ")}`;
   const sort = query.sort === "title_th" || query.sort === "title_en" ? `${query.sort}_key` : query.sort;
   const direction = query.order === "desc" ? "DESC" : "ASC";
   const { page, limit } = query;
@@ -328,7 +347,7 @@ export async function listDramaTrailers(db: D1Database, query: DramaTrailerList 
 }
 
 export async function getDramaTrailerStatistics(db: D1Database) {
-  const group = (field: "year" | "month" | "category" | "sub_category" | "status") => db.prepare(
+  const group = (field: "year" | "month" | "status") => db.prepare(
     `SELECT ${field}, COUNT(*) AS count FROM drama_trailers WHERE deleted_at IS NULL GROUP BY ${field} ORDER BY ${field}`,
   );
   const [totals, channels, years, months, categories, subCategories, statuses] = await db.batch<Record<string, number | string>>([
@@ -341,7 +360,13 @@ export async function getDramaTrailerStatistics(db: D1Database) {
       COUNT(*) FILTER (WHERE is_youtube + is_tiktok + is_web = 3) AS all_channels,
       COUNT(*) FILTER (WHERE is_youtube + is_tiktok + is_web = 0) AS no_channel
       FROM drama_trailers WHERE deleted_at IS NULL`),
-    group("year"), group("month"), group("category"), group("sub_category"), group("status"),
+    group("year"), group("month"),
+    db.prepare(`SELECT t.content_id, c.short AS category, COUNT(*) AS count
+      ${dramaTrailerTaxonomyScope} WHERE t.deleted_at IS NULL GROUP BY t.content_id ORDER BY category, t.content_id`),
+    db.prepare(`SELECT t.content_id, t.sub_category_id, s.sub_category, COUNT(*) AS count
+      ${dramaTrailerTaxonomyScope} WHERE t.deleted_at IS NULL
+      GROUP BY t.content_id, t.sub_category_id ORDER BY s.sub_category, t.content_id, t.sub_category_id`),
+    group("status"),
   ]);
   return {
     ...totals.results[0],

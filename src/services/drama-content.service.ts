@@ -10,7 +10,7 @@ import {
 } from "../schemas/drama-content.schema";
 import type { AppEnv } from "../types/env";
 import { getDramaSoundtrack, saveDerivedDramaObject, saveDramaStoryText, verifyDramaStoryText } from "./drama-story.service";
-import type { DramaTrailerDataPath } from "./drama-trailer.service";
+import { dramaTrailerTaxonomyScope, type DramaTrailerDataPath } from "./drama-trailer.service";
 
 type Store = Pick<AppEnv, "DB" | "DRAMA_CONTENT_BUCKET">;
 type ParentPaths = { drama_trailer_id: string; data_path: DramaTrailerDataPath };
@@ -33,7 +33,8 @@ const prefix = "drama/life-story-";
 const contentType = "application/json; charset=utf-8";
 const languages = dramaContentLanguage.options;
 const duplicateMessage = "Content already exists for this trailer and language. Read it with include_deleted before retrying.";
-const parentColumns = "drama_trailer_id, data_path, deleted_at, title_th, title_en, category, sub_category, is_cdn_data, soundtrack_song_id AS song_id";
+const parentColumns = `t.drama_trailer_id, t.data_path, t.deleted_at, t.title_th, t.title_en,
+  c.short AS category, s.sub_category, t.is_cdn_data, t.soundtrack_song_id AS song_id`;
 
 function fromParentRow(row: ParentRow): Parent {
   return { ...row, data_path: JSON.parse(row.data_path) as DramaTrailerDataPath };
@@ -59,7 +60,7 @@ function integrityError() {
 }
 
 async function getParent(env: Store, id: string) {
-  const parent = await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers WHERE drama_trailer_id = ?`)
+  const parent = await env.DB.prepare(`SELECT ${parentColumns} ${dramaTrailerTaxonomyScope} WHERE t.drama_trailer_id = ?`)
     .bind(id).first<ParentRow>();
   if (!parent) throw invalidParent();
   return fromParentRow(parent);
@@ -436,7 +437,7 @@ type Listed = { parent: Parent; identity: DramaContentIdentity; object: R2Object
 async function inventory(env: Store, id?: string) {
   const storage = bucket(env);
   const parents = id ? [await getParent(env, id)] :
-    (await env.DB.prepare(`SELECT ${parentColumns} FROM drama_trailers LIMIT 10001`).all<ParentRow>()).results.map(fromParentRow);
+    (await env.DB.prepare(`SELECT ${parentColumns} ${dramaTrailerTaxonomyScope} LIMIT 10001`).all<ParentRow>()).results.map(fromParentRow);
   if (parents.length > 10000) throw inventoryLimit();
   const byKey = new Map(parents.flatMap((parent) => languages.map((language) => {
     const identity = { drama_trailer_id: parent.drama_trailer_id, language };

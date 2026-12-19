@@ -140,8 +140,8 @@ const dramaStatisticsResult = z.strictObject({
     deleted: count,
     by_year: z.array(z.strictObject({ year: z.number().int(), count })),
     by_month: z.array(z.strictObject({ month: z.number().int(), count })),
-    by_category: z.array(z.strictObject({ category: z.string(), count })),
-    by_sub_category: z.array(z.strictObject({ sub_category: z.string(), count })),
+    by_category: z.array(contentCategoryId.extend({ category: z.string(), count })),
+    by_sub_category: z.array(contentSubcategoryId.extend({ sub_category: z.string(), count })),
     by_status: z.array(z.strictObject({ status: dramaTrailerRecord.shape.drama_trailer.shape.status, count })),
     publication: z.strictObject({
       youtube: count, tiktok: count, web: count, any_channel: count, all_channels: count, no_channel: count,
@@ -269,20 +269,20 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     dramaTrailerIdInput.extend({ include_deleted: optionalFlag }),
     async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }),
     false, dramaResult);
-  dramaTrailer("list_drama_trailers", "List Drama Trailers by period, category, cast, status, or publication channels.",
+  dramaTrailer("list_drama_trailers", "List Drama Trailers by period, content_id, sub_category_id, cast, status, or publication channels.",
     dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query), false, dramaPage);
-  dramaTrailer("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, cast, or publication.",
+  dramaTrailer("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, content_id, sub_category_id, cast, or publication.",
     dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query),
     false, dramaPage.extend({ query: z.strictObject({ q: z.string() }) }));
   dramaTrailer("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
     dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }),
     false, dramaDuplicateResult);
-  dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, category, status, and publication channels.",
+  dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, Content Plan taxonomy (IDs and labels), status, and publication channels.",
     z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
-  dramaTrailer("create_drama_trailer", "Create a present-world Drama Trailer with existing Drama cast, an optional parent_id, and an optional catalog song. Omit, send null, or send its own ID for a root with ep 1; other active parents assign the next episode.",
+  dramaTrailer("create_drama_trailer", "Create a Drama Trailer with existing Drama cast and matching active content_id and sub_category_id. Omit publish_date or send null if unknown. Omit parent_id, send null, or send the trailer's own ID for a root with ep 1.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),
     async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
-  dramaTrailer("update_drama_trailer", "Fetch the trailer first and use its current version. On conflict, re-read and review before retrying. parent_id and ep cannot be changed.",
+  dramaTrailer("update_drama_trailer", "Use the current version. Set taxonomy with content_id and sub_category_id; labels are read-only. Set publish_date to a calendar date or null to clear it. parent_id and ep cannot be changed.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch })),
     }), true, dramaResult);
@@ -380,11 +380,15 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
       data: await changeContentSubcategory(db, id, version, { operation: "update", patch }),
     }), true, contentSubcategoryResult);
   for (const operation of ["delete", "restore"] as const) {
-    content(`${operation}_content_category`, `${operation === "delete" ? "Soft-delete" : "Restore"} a category using its current version.`,
+    content(`${operation}_content_category`, operation === "delete"
+      ? "Soft-delete a category using its current version after removing active subcategories, schedule slots, and active trailer references."
+      : "Restore a category using its current version.",
       contentCategoryId.extend(contentVersion), async ({ version, ...id }) => ({
         data: await changeContentCategory(db, id, version, { operation }),
       }), true, contentCategoryResult);
-    content(`${operation}_content_subcategory`, `${operation === "delete" ? "Soft-delete" : "Restore"} a subcategory using its current version.`,
+    content(`${operation}_content_subcategory`, operation === "delete"
+      ? "Soft-delete a subcategory using its current version after removing active trailer references."
+      : "Restore a subcategory using its current version.",
       contentSubcategoryId.extend(contentVersion), async ({ version, ...id }) => ({
         data: await changeContentSubcategory(db, id, version, { operation }),
       }), true, contentSubcategoryResult);

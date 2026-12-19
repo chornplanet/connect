@@ -37,6 +37,9 @@ describe("Drama Trailers", () => {
     const record = await created.json<{ data: { drama_trailer: typeof trailer & { id: number }; meta: { version: number } } }>();
     expect(record.data.drama_trailer).toEqual({
       ...trailer,
+      category: "Life",
+      sub_category: "Disaster & Recovery",
+      publish_date: null,
       parent_id: trailer.drama_trailer_id,
       ep: 1,
       id: expect.any(Number),
@@ -63,15 +66,17 @@ describe("Drama Trailers", () => {
     const duplicate = await api(`${base}/check-duplicate`, jsonBody({ drama_trailer_id: trailer.drama_trailer_id }));
     expect(await duplicate.json()).toMatchObject({ data: { duplicate: true, conflict: { code: "DUPLICATE_DRAMA_TRAILER_ID" } } });
     expect((await api(base, jsonBody(trailer))).status).toBe(409);
-    for (const q of ["หลังฝน", "AFTER   THE RAIN", "after-the-rain", "natural-disaster", "flood-recovery",
+    for (const q of ["หลังฝน", "AFTER   THE RAIN", "after-the-rain", "disaster-and-recovery", "Disaster & Recovery",
       "นักท่องเที่ยว", "ผู้ประกอบการรายย่อย", "ภรรยาวัย"]) {
       expect(await (await api(`${base}/search?${new URLSearchParams({ q, is_youtube: "true", is_web: "true" })}`)).json())
         .toMatchObject({ data: [record.data], pagination: { total: 1 }, query: { q } });
     }
-    expect(await (await api(`${base}?year=2026&month=12&category=natural-disaster&sub_category=flood-recovery&genre=social-drama&people_id=phak-phakathon&status=published&is_tiktok=true&limit=1&page=1`)).json())
+    expect(await (await api(`${base}?year=2026&month=12&content_id=life&sub_category_id=disaster-and-recovery&genre=social-drama&people_id=phak-phakathon&status=published&is_tiktok=true&limit=1&page=1`)).json())
       .toMatchObject({ data: [record.data], pagination: { page: 1, limit: 1, total: 1, total_pages: 1 } });
     expect(await (await api(`${base}?people_id=phak-phakathon&limit=1&page=2`)).json()).toMatchObject({ data: [] });
     expect(await (await api(`${base}/search?q=after&is_tiktok=false`)).json()).toMatchObject({ data: [] });
+    expect(await (await api(`${base}/search?q=after&content_id=life&sub_category_id=disaster-and-recovery`)).json())
+      .toMatchObject({ data: [record.data] });
     expect(await (await api("/v1/people/changes")).json()).toEqual(peopleBefore);
     expect(await (await api("/v1/songs/statistics")).json()).toEqual(songsBefore);
   });
@@ -163,6 +168,58 @@ describe("Drama Trailers", () => {
     expect(JSON.parse(correction!.snapshot)).toMatchObject({ parent_id: "episode-parent-b", ep: 3 });
     expect(JSON.parse(correction!.previous_snapshot)).toMatchObject({ parent_id: "episode-parent-a", ep: 4 });
     expect(JSON.parse(correction!.changed_fields)).toEqual(["parent_id", "ep"]);
+  });
+
+  it("sets, preserves, and clears publish_date and uses active taxonomy IDs", async () => {
+    const id = "trailer-taxonomy-lifecycle";
+    const path = `${base}/${id}`;
+    const create = (fields: object) => api(base, jsonBody({
+      ...trailer, drama_trailer_id: id, soundtrack: unselected, ...fields,
+    }));
+    const code = async (response: Response, status: number, errorCode: string) => {
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { code: errorCode } });
+    };
+    await code(await create({ content_id: "missing" }), 400, "INVALID_CONTENT_CATEGORY");
+    await code(await create({ sub_category_id: "first-love" }), 400, "INVALID_CONTENT_SUBCATEGORY");
+    const created = await create({ publish_date: null });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ data: { drama_trailer: { publish_date: null } } });
+
+    // Match the original search-key layout that 0026 leaves unchanged.
+    await env.DB.prepare("UPDATE drama_trailers SET search_key = ? WHERE drama_trailer_id = ?").bind(
+      "หลังฝน\nAfter the Rain\ntrailer-taxonomy-lifecycle\nnatural-disaster\nflood-recovery\nsummary\ninspiration\nplot", id,
+    ).run();
+    await code(await patch(path, 1, { category: "Love" }), 400, "VALIDATION_ERROR");
+    await code(await patch(path, 1, { sub_category: "First Love" }), 400, "VALIDATION_ERROR");
+    await code(await patch(path, 1, { content_id: "love" }), 400, "INVALID_CONTENT_SUBCATEGORY");
+    await code(await patch(path, 1, { publish_date: "2026-04-31" }), 400, "VALIDATION_ERROR");
+    expect(await (await patch(path, 1, {
+      content_id: "love", sub_category_id: "first-love", publish_date: "2028-02-29",
+    })).json()).toMatchObject({ data: { drama_trailer: {
+      content_id: "love", sub_category_id: "first-love", category: "Love", sub_category: "First Love", publish_date: "2028-02-29",
+    }, meta: { version: 2 } } });
+    for (const q of ["natural-disaster", "flood-recovery"]) {
+      expect(await (await api(`${base}/search?q=${q}&content_id=love`)).json())
+        .toMatchObject({ data: [{ drama_trailer: { drama_trailer_id: id } }] });
+    }
+    expect(await (await patch(path, 2, { status: "published" })).json())
+      .toMatchObject({ data: { drama_trailer: { publish_date: "2028-02-29" }, meta: { version: 3 } } });
+    expect(await (await patch(path, 3, { publish_date: null })).json())
+      .toMatchObject({ data: { drama_trailer: { publish_date: null }, meta: { version: 4 } } });
+    for (const query of ["category=Love", "sub_category=first-love", "publish_date=2028-02-29", "sort=publish_date"]) {
+      await code(await api(`${base}?${query}`), 400, "VALIDATION_ERROR");
+    }
+
+    const subcategory = "/v1/content/subcategories/love/first-love";
+    await code(await api(`${subcategory}?version=1`, { method: "DELETE" }), 409, "CONTENT_SUBCATEGORY_IN_USE");
+    expect((await api(`${path}?version=4`, { method: "DELETE" })).status).toBe(200);
+    expect((await api(`${subcategory}?version=1`, { method: "DELETE" })).status).toBe(200);
+    expect(await (await api(`${path}?include_deleted=true`)).json())
+      .toMatchObject({ data: { drama_trailer: { category: "Love", sub_category: "First Love", publish_date: null } } });
+    await code(await api(`${path}/restore?version=5`, { method: "POST" }), 400, "INVALID_CONTENT_SUBCATEGORY");
+    expect((await api(`${subcategory}/restore?version=2`, { method: "POST" })).status).toBe(200);
+    expect((await api(`${path}/restore?version=5`, { method: "POST" })).status).toBe(200);
   });
 
   it("rejects missing and deleted parents and enforces active parents in D1", async () => {
@@ -259,6 +316,11 @@ describe("Drama Trailers", () => {
     { year: 0 },
     { is_web: "true" },
     { status: "released" },
+    { content_id: undefined },
+    { sub_category_id: undefined },
+    { category: "Life" },
+    { sub_category: "Disaster & Recovery" },
+    { publish_date: "2026-02-29" },
     { people_id: [trailer.people_id[0], trailer.people_id[0]] },
     { people_id: [peopleSeed.find((person) => !person.is_drama)!.people_id] },
     { original_news_source: { ...trailer.original_news_source, link: "file:///source" } },
@@ -306,8 +368,10 @@ describe("Drama Trailers", () => {
     expect(await (await api(`${base}/statistics`)).json()).toMatchObject({ data: {
       by_year: expect.arrayContaining([{ year: 2026, count: expect.any(Number) }]),
       by_month: expect.arrayContaining([{ month: 12, count: expect.any(Number) }]),
-      by_category: expect.arrayContaining([{ category: trailer.category, count: expect.any(Number) }]),
-      by_sub_category: expect.arrayContaining([{ sub_category: trailer.sub_category, count: expect.any(Number) }]),
+      by_category: expect.arrayContaining([{ content_id: "life", category: "Life", count: expect.any(Number) }]),
+      by_sub_category: expect.arrayContaining([{
+        content_id: "life", sub_category_id: "disaster-and-recovery", sub_category: "Disaster & Recovery", count: expect.any(Number),
+      }]),
       by_status: expect.arrayContaining([{ status: "draft", count: expect.any(Number) }]),
       publication: { no_channel: expect.any(Number) },
     } });

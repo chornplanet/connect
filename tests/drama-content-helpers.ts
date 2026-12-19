@@ -33,7 +33,7 @@ export function enrichedPayload(input: ReturnType<typeof contentPayload>, soundt
   return {
     drama_trailer_id, language, title,
     cast: language === "th" ? "นิรันดร์ ธารทดสอบ" : "Niran Teststream",
-    soundtrack, category: afterTheRain.category, sub_category: afterTheRain.sub_category,
+    soundtrack, category: "Life", sub_category: "Disaster & Recovery",
     ...editable,
   };
 }

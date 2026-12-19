@@ -71,6 +71,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
       drama_contract: {
         create: z.toJSONSchema(dramaTrailerInput, { io: "input" }),
         patch: z.toJSONSchema(dramaTrailerPatch, { io: "input" }),
+        taxonomy: "Use matching active Content Plan content_id and sub_category_id for writes and filters. Verify IDs with the Content catalog or REST. Response labels category (short) and sub_category are read-only. Statistics include labels and IDs.",
         data_path: "D1 derives th, en, story, image, and video paths from the trailer year plus 543 and its immutable ID. Omit data_path and is_cdn_data in writes.",
         is_cdn_data: "True after Connect verifies both active language documents and all three derived R2 objects. It does not check the referenced media files.",
         asset_readiness: "is_asset_image and is_asset_video are read-only. Refresh them through the authenticated trailer asset-readiness REST endpoint.",
@@ -80,12 +81,12 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },
         ],
-        publication: "Use is_youtube, is_tiktok, and is_web to record known publication. Changing status or flags does not post to any channel.",
+        publication: "publish_date is the trailer's nullable YYYY-MM-DD publication date, separate from the news date. Omit or send null on create if unknown. On update, omit to preserve or send null to clear. It is not a filter or sort field. Use is_youtube, is_tiktok, and is_web to record known publication; these fields do not post to any channel.",
       },
     } : {}),
     ...(contents ? {
       drama_content_contract: {
-        storage: "R2 stores both language documents and derived story.txt, image.json, and video.json. Connect adds cast, soundtrack, category, and sub_category from D1; omit these four fields in writes.",
+        storage: "R2 stores both language documents and derived story.txt, image.json, and video.json. Connect adds cast, soundtrack, and the trailer's joined Content Plan labels category and sub_category from D1 on create, replacement, or edit; omit these four fields in writes.",
         object_key: "drama/life-story-{trailer.year + 543}/{drama_trailer_id}/{language}.json",
         identity: ["drama_trailer_id", "language"],
         uniqueness: "The identity is immutable and reserved even after soft deletion. Restore the existing record.",
@@ -107,9 +108,9 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
     } : {}),
     ...(content ? {
       content_contract: {
-        storage: "D1 stores editorial categories, subcategories, and recurring schedule slots. The initial migration seeds eight categories, six entertainment subcategories, and 21 slots.",
+        storage: "D1 stores editorial categories, subcategories, and recurring schedule slots. Migrations seed eight categories, 20 subcategories, and 21 slots.",
         categories: "content_id is an immutable slug. begin_per_week is the launch baseline. ratio is target_per_week divided by the active target total, as a percentage rounded to one decimal; deleted categories and a zero total yield 0. scheduled_per_week counts actual slots independently.",
-        subcategories: "The identity is (content_id, sub_category_id). Writes require an active category. Delete its active subcategories and remove or reassign its slots before deleting a category.",
+        subcategories: "The identity is (content_id, sub_category_id). Writes require an active category. Remove active trailer references before deleting a subcategory. Category deletion also requires removing active subcategories and schedule references.",
         schedule: "The identity is (day, time), using mon through sun and 24-hour HH:MM in Asia/Bangkok. A slot's category can change. To move a slot, delete it and create another. Hard-deleted slots cannot be restored.",
         concurrency: "Read the current version before updates, deletes, or restores. REST accepts If-Match or version; MCP accepts version.",
         publication: "The schedule is editorial planning data. It does not publish content.",
@@ -122,7 +123,8 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
       INSUFFICIENT_SCOPE: "Use an approved OAuth connection with people:read and people:write for writes.",
       RESULT_TOO_LARGE: "Request a smaller page or select one domain.",
       ...(content ? {
-        CONTENT_CATEGORY_IN_USE: "Remove active subcategories and remove or reassign slots before deleting the category.",
+        CONTENT_CATEGORY_IN_USE: "Remove active subcategories and remove or reassign slots and active trailer references before deleting the category.",
+        CONTENT_SUBCATEGORY_IN_USE: "Reassign or delete active trailers before deleting the subcategory.",
         INVALID_CONTENT_CATEGORY: "Verify content_id refers to an active category.",
         CONTENT_NOT_DELETED: "Read the existing active record rather than retrying restore.",
         RESULT_TOO_LARGE: "Read the Content collections with the paginated list tools.",
@@ -138,6 +140,8 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
       ...(trailers ? {
         DUPLICATE_DRAMA_TRAILER_ID: "Read the existing record, including deleted records. Do not create a duplicate.",
         INVALID_DRAMA_CAST: "Check each person with get_person on a People connector if unavailable here. Use only active Drama People IDs.",
+        INVALID_CONTENT_CATEGORY: "Verify content_id refers to an active Content Plan category.",
+        INVALID_CONTENT_SUBCATEGORY: "Verify sub_category_id refers to an active subcategory under content_id.",
         INVALID_LEAD_CHARACTER_ROLE: "Provide nonblank Thai and English story roles for the first cast member.",
         INVALID_SONG: "Verify the song with get_song on a Music connector if unavailable here. Use only an active song.",
         INVALID_PARENT_TRAILER: "Verify parent_id is omitted, null, this trailer's own ID, or references an existing active Drama Trailer. parent_id cannot be changed after create.",

@@ -548,7 +548,7 @@ components:
       type: object
       minProperties: 1
       additionalProperties: false
-      description: Supplied objects and arrays replace their current values. parent_id is immutable and ep is read-only; neither can be patched.
+      description: Supplied objects and arrays replace their current values. The resulting content_id and sub_category_id must match active taxonomy. Omit publish_date to preserve it or send null to clear it. Labels, parent_id, and ep cannot be patched.
       properties: &dramaTrailerFields
         title_th: { type: string, minLength: 1, maxLength: 300 }
         title_en: { type: string, minLength: 1, maxLength: 300 }
@@ -562,8 +562,13 @@ components:
           description: Ordered IDs of active People assigned to Drama. The first ID identifies the lead.
           items: { type: string }
         lead_character_role: { $ref: "#/components/schemas/DramaTrailerLeadCharacterRole" }
-        category: { $ref: "#/components/schemas/DramaTrailerLabel" }
-        sub_category: { $ref: "#/components/schemas/DramaTrailerLabel" }
+        content_id: *contentSlugRef
+        sub_category_id: *contentSlugRef
+        publish_date:
+          type: string
+          format: date
+          nullable: true
+          description: Trailer publication calendar date (YYYY-MM-DD), distinct from original_news_source.published_date.
         genre:
           type: array
           items: { $ref: "#/components/schemas/DramaTrailerLabel" }
@@ -583,7 +588,8 @@ components:
     DramaTrailerCreate:
       type: object
       additionalProperties: false
-      required: &dramaTrailerRequired [drama_trailer_id, title_th, title_en, year, month, original_news_source, people_id, lead_character_role, category, sub_category, genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status]
+      description: Supply matching active Content Plan IDs. Omit publish_date or send null if unknown. The category and sub_category labels are response-only.
+      required: &dramaTrailerRequired [drama_trailer_id, title_th, title_en, year, month, original_news_source, people_id, lead_character_role, content_id, sub_category_id, genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status]
       properties:
         <<: *dramaTrailerFields
         drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
@@ -606,9 +612,11 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph, is_youtube, is_tiktok, is_web]
+            - required: [category, sub_category, publish_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph, is_youtube, is_tiktok, is_web]
           properties:
             <<: *dramaTrailerFields
+            category: { type: string, readOnly: true, description: The short Content Plan category label., example: Life }
+            sub_category: { type: string, readOnly: true, description: The Content Plan subcategory label., example: "Disaster & Recovery" }
             parent_id: { type: string, description: "Immutable parent Drama Trailer ID; root trailers use their own drama_trailer_id." }
             ep:
               type: integer
@@ -683,12 +691,14 @@ components:
           type: array
           items:
             type: object
-            properties: { category: { type: string }, count: { type: integer } }
+            required: [content_id, category, count]
+            properties: { content_id: *contentSlugRef, category: { type: string }, count: { type: integer } }
         by_sub_category:
           type: array
           items:
             type: object
-            properties: { sub_category: { type: string }, count: { type: integer } }
+            required: [content_id, sub_category_id, sub_category, count]
+            properties: { content_id: *contentSlugRef, sub_category_id: *contentSlugRef, sub_category: { type: string }, count: { type: integer } }
         by_status:
           type: array
           items:
@@ -764,8 +774,8 @@ components:
         <<: [*dramaContentIdentity, *dramaContentFields]
         cast: { type: string, readOnly: true, example: Natee Thanawat and Lamai Onuma }
         soundtrack: { type: string, nullable: true, readOnly: true, example: "ยังไหว...ไปต่อ — THAM" }
-        category: { type: string, readOnly: true, example: Inspirational Drama }
-        sub_category: { type: string, readOnly: true, example: Career · Self-worth · New Beginning }
+        category: { type: string, readOnly: true, description: Joined Content Plan category label at the time of the write., example: Life }
+        sub_category: { type: string, readOnly: true, description: Joined Content Plan subcategory label at the time of the write., example: "Career & Skills" }
       oneOf:
         - required: [title, music_template]
         - not:
@@ -2184,7 +2194,7 @@ paths:
     delete:
       tags: [Wondergate Content]
       summary: Soft-delete a category using its current version
-      description: Returns CONTENT_CATEGORY_IN_USE when active subcategories or schedule slots reference this category.
+      description: Returns CONTENT_CATEGORY_IN_USE when active subcategories, schedule slots, or active Drama Trailers reference this category.
       parameters: *contentWritePrecondition
       responses: *contentCategoryWriteResponses
   /v1/content/categories/{content_id}/restore:
@@ -2264,6 +2274,7 @@ paths:
     delete:
       tags: [Wondergate Content]
       summary: Soft-delete a subcategory using its current version
+      description: Returns CONTENT_SUBCATEGORY_IN_USE when active Drama Trailers reference this subcategory.
       parameters: *contentWritePrecondition
       responses: *contentSubcategoryWriteResponses
   /v1/content/subcategories/{content_id}/{sub_category_id}/restore:
@@ -2541,8 +2552,8 @@ paths:
         - &dramaLimit { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
         - &dramaYear { name: year, in: query, schema: { $ref: "#/components/schemas/DramaTrailerYear" } }
         - &dramaMonth { name: month, in: query, schema: { $ref: "#/components/schemas/DramaTrailerMonth" } }
-        - &dramaCategory { name: category, in: query, schema: { type: string } }
-        - &dramaSubCategory { name: sub_category, in: query, schema: { type: string } }
+        - &dramaCategory { name: content_id, in: query, schema: *contentSlugRef }
+        - &dramaSubCategory { name: sub_category_id, in: query, schema: *contentSlugRef }
         - &dramaGenre { name: genre, in: query, schema: { type: string } }
         - &dramaCast { name: people_id, in: query, schema: { type: string } }
         - &dramaStatus { name: status, in: query, schema: { $ref: "#/components/schemas/DramaTrailerStatus" } }
@@ -2569,6 +2580,7 @@ paths:
     post:
       tags: [Drama Trailers]
       summary: Create a Drama Trailer
+      description: Returns INVALID_CONTENT_CATEGORY or INVALID_CONTENT_SUBCATEGORY when the supplied IDs lack a matching active taxonomy pair.
       requestBody:
         required: true
         content:
@@ -2632,7 +2644,7 @@ paths:
       summary: Get trailer totals and active-record breakdowns
       responses:
         "200":
-          description: Counts by period, category, production status, and publication channels.
+          description: Counts by period, category and subcategory (with IDs and labels), production status, and publication channels.
           content:
             application/json:
               schema:
@@ -2716,6 +2728,7 @@ paths:
     post:
       tags: [Drama Trailers]
       summary: Restore a trailer using its current version
+      description: The referenced Content Plan category and subcategory must still be active.
       parameters: *songVersionParameters
       responses: *dramaMutationResponses
   /v1/drama_trailers: *dramaCollection
