@@ -715,7 +715,7 @@ Migration `0005_drama_trailers.sql` adds:
 
 | Table | Contents |
 | --- | --- |
-| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_date`, inspiration, plot, concluding remarks, production status, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
+| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_date` and `publish_plan_date`, inspiration, plot, concluding remarks, production status, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
 | `drama_trailer_people` | Ordered cast. Foreign keys to the trailer and `population.people_id`; both cast IDs and positions are unique per trailer. Physical deletion of referenced records is restricted. |
 | `drama_trailer_change_log` | Per-version create, update, delete, and restore history, including before/after snapshots and changed fields. Written in the same D1 transaction as the trailer and cast. |
 
@@ -804,6 +804,12 @@ inactive, unknown, or mismatched subcategory returns `400 INVALID_CONTENT_SUBCAT
 Omit it or send `null` on create if unknown. PATCH sets it to a date, clears it
 with `null`, or preserves it when omitted. It cannot be filtered or sorted.
 
+`publish_plan_date` is the planned publication day (`YYYY-MM-DD`). It is stored
+independently of `publish_date` and is always returned. Omit it or send `null`
+on create for an unplanned trailer. On PATCH, send a date to set it, `null` to
+clear it, or omit it to preserve it. Multiple trailers may share a date.
+Setting it does not publish a trailer or reserve a weekly Content Plan slot.
+
 `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
 a song's `duration_seconds` does not describe the trailer. Derive
 `scene_count` from `storyboard.length`.
@@ -824,6 +830,13 @@ take a private D1 export and a Time Travel bookmark, then deploy the compatible
 Worker from `main` before applying `0027`: the new Worker works with either
 schema, while the previous Worker needs the old columns. Verify authenticated
 REST and MCP reads, the schedule view, and foreign keys after the migration.
+
+Migration `0028_drama_trailer_publish_plan_date.sql` copies existing
+`publish_date` values into the new field once, including for soft-deleted
+trailers. Existing versions and audit entries are preserved. For an approved
+rollout, confirm pending migrations, take a private D1 export and Time Travel
+bookmark, and apply `0028` before deploying the compatible Worker from `main`.
+Verify the backfill, foreign keys, and authenticated REST and MCP reads.
 
 ### REST and MCP
 
@@ -852,6 +865,12 @@ and `order=asc|desc`. Responses use `{ data, pagination }`; search also echoes
 ID, taxonomy IDs and labels, preserved legacy taxonomy terms, news summary,
 inspiration, and plot. REST pages
 default to 20 (max 100), MCP to 5 (max 10).
+
+For schedule planning, list or search by exact `publish_plan_date` or set
+inclusive `publish_plan_date_from` and/or `publish_plan_date_to` bounds.
+Date filters combine with other filters and exclude unplanned trailers.
+The start date cannot be later than the end date. With
+`sort=publish_plan_date`, unplanned trailers appear last in either direction.
 
 Statistics report `total`, `active`, `deleted`, and active-only breakdowns
 `by_year`, `by_month` (calendar month across years), `by_category`,
@@ -887,8 +906,8 @@ create, read back the record and compare the intended values.
 **Update through MCP:** Read the record and verify any changed cast or
 soundtrack references. For example, if an isolated test record with ID
 `after-the-rain` has `meta.version: 1`, `update_drama_trailer` can accept
-`{"drama_trailer_id":"after-the-rain","version":1,"patch":{"publish_date":"2026-11-10"}}`.
-Use the actual version and confirmed publication date in real calls. If a
+`{"drama_trailer_id":"after-the-rain","version":1,"patch":{"publish_plan_date":"2026-11-10"}}`.
+Use the current version and approved plan date in real calls. If a
 conflict occurs, fetch and review the current record before retrying.
 After success, read back the new version and confirm the updated fields.
 The same validation runs on REST and MCP writes; there is no dry-run tool.

@@ -32,7 +32,7 @@ const selected = `t.id, t.drama_trailer_id, t.parent_id, t.ep, t.title_th, t.tit
   t.content_id, t.sub_category_id, c.short AS category, s.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
   t.soundtrack, t.status, t.is_cdn_data,
   t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_created_webp_open_graph,
-  t.version, t.created_at, t.updated_at, t.deleted_at, t.search_key, t.publish_date,
+  t.version, t.created_at, t.updated_at, t.deleted_at, t.search_key, t.publish_date, t.publish_plan_date,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
    WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role, t.data_path`;
 
@@ -301,11 +301,19 @@ export async function changeDramaTrailer(
 export async function listDramaTrailers(db: D1Database, query: DramaTrailerList | DramaTrailerSearch) {
   const conditions = [query.include_deleted ? "1 = 1" : "t.deleted_at IS NULL"];
   const bindings: Array<number | string> = [];
-  for (const field of ["year", "month", "content_id", "sub_category_id", "status"] as const) {
+  for (const field of ["year", "month", "content_id", "sub_category_id", "status", "publish_plan_date"] as const) {
     const value = query[field];
     if (value === undefined) continue;
     conditions.push(`t.${field} = ?`);
     bindings.push(value);
+  }
+  if (query.publish_plan_date_from !== undefined) {
+    conditions.push("t.publish_plan_date >= ?");
+    bindings.push(query.publish_plan_date_from);
+  }
+  if (query.publish_plan_date_to !== undefined) {
+    conditions.push("t.publish_plan_date <= ?");
+    bindings.push(query.publish_plan_date_to);
   }
   if (query.genre !== undefined) {
     conditions.push("EXISTS (SELECT 1 FROM json_each(t.genre) WHERE value = ?)");
@@ -325,10 +333,11 @@ export async function listDramaTrailers(db: D1Database, query: DramaTrailerList 
   const scope = `${dramaTrailerTaxonomyScope} WHERE ${conditions.join(" AND ")}`;
   const sort = query.sort === "title_th" || query.sort === "title_en" ? `${query.sort}_key` : query.sort;
   const direction = query.order === "desc" ? "DESC" : "ASC";
+  const nulls = sort === "publish_plan_date" ? " NULLS LAST" : "";
   const { page, limit } = query;
   const [count, rows] = await db.batch<Row | { total: number }>([
     db.prepare(`SELECT COUNT(*) AS total ${scope}`).bind(...bindings),
-    db.prepare(`SELECT ${selected} ${scope} ORDER BY t.${sort} ${direction}, t.id ${direction} LIMIT ? OFFSET ?`)
+    db.prepare(`SELECT ${selected} ${scope} ORDER BY t.${sort} ${direction}${nulls}, t.id ${direction} LIMIT ? OFFSET ?`)
       .bind(...bindings, limit, (page - 1) * limit),
   ]);
   const total = (count.results[0] as { total: number }).total;

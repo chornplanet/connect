@@ -14,9 +14,10 @@ const cdnMigration = laterMigrations.find(({ name }) => name === "0011_drama_cdn
 const pageMigration = laterMigrations.find(({ name }) => name === "0012_drama.sql");
 const taxonomyMigration = laterMigrations.find(({ name }) => name === "0026_drama_trailer_content_taxonomy.sql");
 const flagsMigration = laterMigrations.find(({ name }) => name === "0027_remove_drama_trailer_publication_flags.sql");
+const planDateMigration = laterMigrations.find(({ name }) => name === "0028_drama_trailer_publish_plan_date.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration || !flagsMigration) {
-  throw new Error("Expected People and Drama migrations through 0027.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration || !flagsMigration || !planDateMigration) {
+  throw new Error("Expected People and Drama migrations through 0028.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -134,6 +135,8 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   expect([is_youtube, is_tiktok, is_web]).toEqual([1, 1, 1]);
   await applyD1Migrations(env.DB, [flagsMigration]);
   expect(await row.first()).toEqual(withoutFlags);
+  await applyD1Migrations(env.DB, [planDateMigration]);
+  expect(await row.first()).toEqual({ ...withoutFlags, publish_plan_date: "2026-11-10" });
   expect(await job.first()).toEqual(jobBefore);
   expect(await audit.first()).toEqual(auditBefore);
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")

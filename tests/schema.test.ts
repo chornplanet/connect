@@ -9,13 +9,16 @@ describe("Connect schema migrations", () => {
     expect(retired.results).toEqual([]);
 
     const columns = (await env.DB.prepare("PRAGMA table_info(drama_trailers)").all<{
-      name: string; notnull: number; dflt_value: string | null;
+      name: string; type: string; notnull: number; dflt_value: string | null;
     }>()).results;
     expect(columns).toContainEqual(expect.objectContaining({
       name: "parent_id", notnull: 0, dflt_value: null,
     }));
     expect(columns).toContainEqual(expect.objectContaining({
       name: "ep", notnull: 1, dflt_value: "1",
+    }));
+    expect(columns).toContainEqual(expect.objectContaining({
+      name: "publish_plan_date", type: "TEXT", notnull: 0, dflt_value: null,
     }));
     for (const name of ["is_youtube", "is_tiktok", "is_web"]) {
       expect(columns.map((column) => column.name)).not.toContain(name);
@@ -36,12 +39,15 @@ describe("Connect schema migrations", () => {
     expect(indexes).toContainEqual(expect.objectContaining({
       name: "idx_drama_trailers_parent_ep", unique: 1,
     }));
+    expect(indexes).toContainEqual(expect.objectContaining({
+      name: "idx_drama_trailers_publish_plan_date", unique: 0,
+    }));
     for (const channel of ["youtube", "tiktok", "web"]) {
       expect(indexes.map((index) => index.name)).not.toContain(`idx_drama_trailers_${channel}`);
     }
 
     const migrations = await env.DB.prepare(
-      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?, ?, ?, ?) ORDER BY name",
+      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY name",
     ).bind(
       "0017_google_indexing.sql",
       "0018_remove_google_indexing.sql",
@@ -50,6 +56,7 @@ describe("Connect schema migrations", () => {
       "0021_drama_webp_jobs.sql",
       "0022_drama_trailer_manual_reparent.sql",
       "0027_remove_drama_trailer_publication_flags.sql",
+      "0028_drama_trailer_publish_plan_date.sql",
     ).all();
     expect(migrations.results).toEqual([
       { name: "0017_google_indexing.sql" },
@@ -59,6 +66,7 @@ describe("Connect schema migrations", () => {
       { name: "0021_drama_webp_jobs.sql" },
       { name: "0022_drama_trailer_manual_reparent.sql" },
       { name: "0027_remove_drama_trailer_publication_flags.sql" },
+      { name: "0028_drama_trailer_publish_plan_date.sql" },
     ]);
     expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });
