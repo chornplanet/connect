@@ -71,13 +71,8 @@ const fields = z.strictObject({
     .describe("Number scenes sequentially from 1 in array order. Eight to ten scenes are recommended."),
   concluding_remarks: prose,
   soundtrack,
-  status: status.describe("Production status is independent of the three publication flags."),
+  status: status.describe("Production status; changing it does not publish the trailer."),
 });
-const flags = {
-  is_youtube: z.boolean().default(false),
-  is_tiktok: z.boolean().default(false),
-  is_web: z.boolean().default(false),
-};
 const parentId = dramaTrailerIdSchema.nullable().describe(
   "Optional immutable parent Drama Trailer ID. Must reference an existing, non-deleted trailer; omit, send null, or send this trailer's own ID for a root trailer.",
 );
@@ -89,16 +84,12 @@ export const dramaTrailerInput = fields.extend({
   ...dramaTrailerIdInput.shape,
   parent_id: parentId.default(null),
   publish_date: publishDate.default(null),
-  ...flags,
 }).refine(({ storyboard, soundtrack }) => soundtrack.matching_lyrics.every(({ image_numbers }) =>
   image_numbers.every((number) => number <= storyboard.length)), {
   path: ["soundtrack", "matching_lyrics"], message: "Every lyric image number must refer to a storyboard scene",
 });
 export const dramaTrailerPatch = fields.partial().extend({
   publish_date: publishDate.optional().describe("Set a trailer publication date (YYYY-MM-DD), send null to clear, or omit to preserve it."),
-  is_youtube: z.boolean().optional(),
-  is_tiktok: z.boolean().optional(),
-  is_web: z.boolean().optional(),
 }).refine((value) => Object.keys(value).length > 0, "At least one field is required")
   .describe("Supply at least one field. Supplied nested objects and arrays replace their stored values. parent_id and ep are immutable.");
 
@@ -119,9 +110,6 @@ export const dramaTrailerRecord = z.strictObject({
     is_asset_video: z.boolean().describe("Read-only readiness for all manifest video sources."),
     is_base_png: z.boolean().describe("Read-only indication that the base PNGs are ready for image generation."),
     is_created_webp_open_graph: z.boolean().describe("Read-only indication that all WebP and Open Graph variants were verified."),
-    is_youtube: z.boolean(),
-    is_tiktok: z.boolean(),
-    is_web: z.boolean(),
   }),
   meta: z.strictObject({
     version: z.number().int().positive(),
@@ -142,9 +130,6 @@ const filters = {
   people_id: peopleIdSchema.optional(),
   status: status.optional(),
   include_deleted: booleanQuerySchema,
-  is_youtube: booleanQuerySchema,
-  is_tiktok: booleanQuerySchema,
-  is_web: booleanQuerySchema,
   sort: z.enum(["id", "drama_trailer_id", "title_th", "title_en", "year", "month", "created_at", "updated_at"]).default("id"),
   order: z.enum(["asc", "desc"]).default("asc"),
 };
@@ -157,9 +142,6 @@ export const dramaTrailerMcpFilters = {
   year: year.optional(),
   month: month.optional(),
   include_deleted: z.boolean().optional(),
-  is_youtube: z.boolean().optional(),
-  is_tiktok: z.boolean().optional(),
-  is_web: z.boolean().optional(),
 };
 
 export type DramaTrailerInput = z.infer<typeof dramaTrailerInput>;

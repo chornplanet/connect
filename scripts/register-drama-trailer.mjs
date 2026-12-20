@@ -19,7 +19,11 @@ async function register() {
   if (typeof input.drama_trailer_id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.drama_trailer_id)) {
     throw new RegistrationError("The file must contain a lowercase kebab-case drama_trailer_id.");
   }
-  const trailer = { is_youtube: false, is_tiktok: false, is_web: false, ...input };
+  const trailer = {
+    ...input,
+    parent_id: input.parent_id ?? input.drama_trailer_id,
+    publish_date: input.publish_date ?? null,
+  };
   const collection = "/v1/drama/trailers";
   const item = `${collection}/${encodeURIComponent(trailer.drama_trailer_id)}?include_deleted=true`;
 
@@ -42,11 +46,20 @@ async function register() {
     if (!data.duplicate) created = (await request(collection, [201, 409], trailer)).status === 201;
     result = await request(item, [200]);
   }
-  const { id: assignedId, data_path, ...stored } = result.data.drama_trailer;
+  const {
+    id: assignedId, data_path, category, sub_category, ep, is_cdn_data, is_asset_image,
+    is_asset_video, is_base_png, is_created_webp_open_graph, ...stored
+  } = result.data.drama_trailer;
   const prefix = `/drama/life-story-${trailer.year + 543}/${trailer.drama_trailer_id}`;
   if (!Number.isSafeInteger(assignedId) || assignedId < 1 ||
     result.data.meta.deleted_at !== null || !isDeepStrictEqual(stored, trailer) ||
-    !isDeepStrictEqual(data_path, { th: `${prefix}/th.json`, en: `${prefix}/en.json` })) {
+    !isDeepStrictEqual(data_path, {
+      th: `${prefix}/th.json`,
+      en: `${prefix}/en.json`,
+      story: `${prefix}/story.txt`,
+      image: `${prefix}/image.json`,
+      video: `${prefix}/video.json`,
+    })) {
     throw new RegistrationError("Existing trailer is deleted or differs from the supplied payload; review it before retrying.");
   }
   console.log(`${created ? "Created" : "Verified existing"} ${trailer.drama_trailer_id}: ID ${assignedId}, version ${result.data.meta.version}.`);
