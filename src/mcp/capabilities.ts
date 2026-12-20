@@ -81,7 +81,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
           { name: "get_drama_trailer", arguments: { drama_trailer_id: "after-the-rain" } },
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },
         ],
-        publication: "publish_date is the trailer's nullable YYYY-MM-DD publication date, separate from the news date. Omit or send null on create if unknown. On update, omit to preserve or send null to clear. It is not a filter or sort field. Use is_youtube, is_tiktok, and is_web to record known publication; these fields do not post to any channel.",
+        publication: "publish_date is the trailer's nullable YYYY-MM-DD publication date, separate from the news date. Omit or send null on create if unknown. On update, omit to preserve or send null to clear. It is not a filter or sort field.",
       },
     } : {}),
     ...(contents ? {

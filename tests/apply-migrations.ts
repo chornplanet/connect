@@ -13,9 +13,10 @@ const storyPathMigration = laterMigrations.find(({ name }) => name === "0010_dra
 const cdnMigration = laterMigrations.find(({ name }) => name === "0011_drama_cdn_content.sql");
 const pageMigration = laterMigrations.find(({ name }) => name === "0012_drama.sql");
 const taxonomyMigration = laterMigrations.find(({ name }) => name === "0026_drama_trailer_content_taxonomy.sql");
+const flagsMigration = laterMigrations.find(({ name }) => name === "0027_remove_drama_trailer_publication_flags.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration) {
-  throw new Error("Expected People and Drama migrations through 0026.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration || !flagsMigration) {
+  throw new Error("Expected People and Drama migrations through 0027.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -127,6 +128,12 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   expect(await row.first()).toEqual({
     ...beforeTaxonomy, content_id: "life", sub_category_id: "disaster-and-recovery", publish_date: null,
   });
+  await env.DB.prepare(`UPDATE drama_trailers SET is_youtube = 1, is_tiktok = 1, publish_date = '2026-11-10'
+    WHERE drama_trailer_id = ?`).bind(drama_trailer_id).run();
+  const { is_youtube, is_tiktok, is_web, ...withoutFlags } = (await row.first())!;
+  expect([is_youtube, is_tiktok, is_web]).toEqual([1, 1, 1]);
+  await applyD1Migrations(env.DB, [flagsMigration]);
+  expect(await row.first()).toEqual(withoutFlags);
   expect(await job.first()).toEqual(jobBefore);
   expect(await audit.first()).toEqual(auditBefore);
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")

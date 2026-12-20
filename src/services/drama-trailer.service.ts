@@ -15,9 +15,8 @@ type Operation = "create" | "update" | "delete" | "restore";
 export type DramaTrailerDataPath = { th: string; en: string; story: string; image: string; video: string };
 type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath; category: string; sub_category: string };
 type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack" | "data_path";
-type Flag = "is_youtube" | "is_tiktok" | "is_web";
 type Readiness = "is_cdn_data" | "is_asset_image" | "is_asset_video" | "is_base_png" | "is_created_webp_open_graph";
-type Row = Omit<Trailer, JsonField | Flag> & Record<JsonField, string> & Record<Flag | Readiness, number> & {
+type Row = Omit<Trailer, JsonField> & Record<JsonField, string> & Record<Readiness, number> & {
   version: number;
   created_at: string;
   updated_at: string;
@@ -31,7 +30,7 @@ export const dramaTrailerTaxonomyScope = `FROM drama_trailers AS t
 
 const selected = `t.id, t.drama_trailer_id, t.parent_id, t.ep, t.title_th, t.title_en, t.year, t.month, t.original_news_source,
   t.content_id, t.sub_category_id, c.short AS category, s.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
-  t.soundtrack, t.status, t.is_youtube, t.is_tiktok, t.is_web, t.is_cdn_data,
+  t.soundtrack, t.status, t.is_cdn_data,
   t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_created_webp_open_graph,
   t.version, t.created_at, t.updated_at, t.deleted_at, t.search_key, t.publish_date,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
@@ -49,9 +48,6 @@ function fromRow(row: Row) {
       storyboard: JSON.parse(row.storyboard) as Trailer["storyboard"],
       soundtrack: JSON.parse(row.soundtrack) as Trailer["soundtrack"],
       data_path: JSON.parse(row.data_path) as DramaTrailerDataPath,
-      is_youtube: Boolean(row.is_youtube),
-      is_tiktok: Boolean(row.is_tiktok),
-      is_web: Boolean(row.is_web),
       is_cdn_data: Boolean(row.is_cdn_data),
       is_asset_image: Boolean(row.is_asset_image),
       is_asset_video: Boolean(row.is_asset_video),
@@ -80,9 +76,6 @@ function columns(trailer: DramaTrailerInput & { ep?: number }, previousSearchKey
     genre: JSON.stringify(trailer.genre),
     storyboard: JSON.stringify(trailer.storyboard),
     soundtrack: JSON.stringify(trailer.soundtrack),
-    is_youtube: Number(trailer.is_youtube),
-    is_tiktok: Number(trailer.is_tiktok),
-    is_web: Number(trailer.is_web),
     title_th_key: searchKey(title_th),
     title_en_key: searchKey(title_en),
     search_key: [title_th, title_en, drama_trailer_id, legacyCategory, legacySubcategory, original_news_source.news_summary,
@@ -308,11 +301,11 @@ export async function changeDramaTrailer(
 export async function listDramaTrailers(db: D1Database, query: DramaTrailerList | DramaTrailerSearch) {
   const conditions = [query.include_deleted ? "1 = 1" : "t.deleted_at IS NULL"];
   const bindings: Array<number | string> = [];
-  for (const field of ["year", "month", "content_id", "sub_category_id", "status", "is_youtube", "is_tiktok", "is_web"] as const) {
+  for (const field of ["year", "month", "content_id", "sub_category_id", "status"] as const) {
     const value = query[field];
     if (value === undefined) continue;
     conditions.push(`t.${field} = ?`);
-    bindings.push(typeof value === "boolean" ? Number(value) : value);
+    bindings.push(value);
   }
   if (query.genre !== undefined) {
     conditions.push("EXISTS (SELECT 1 FROM json_each(t.genre) WHERE value = ?)");
@@ -350,16 +343,8 @@ export async function getDramaTrailerStatistics(db: D1Database) {
   const group = (field: "year" | "month" | "status") => db.prepare(
     `SELECT ${field}, COUNT(*) AS count FROM drama_trailers WHERE deleted_at IS NULL GROUP BY ${field} ORDER BY ${field}`,
   );
-  const [totals, channels, years, months, categories, subCategories, statuses] = await db.batch<Record<string, number | string>>([
+  const [totals, years, months, categories, subCategories, statuses] = await db.batch<Record<string, number | string>>([
     db.prepare("SELECT COUNT(*) AS total, COUNT(deleted_at) AS deleted, COUNT(*) - COUNT(deleted_at) AS active FROM drama_trailers"),
-    db.prepare(`SELECT
-      COUNT(*) FILTER (WHERE is_youtube = 1) AS youtube,
-      COUNT(*) FILTER (WHERE is_tiktok = 1) AS tiktok,
-      COUNT(*) FILTER (WHERE is_web = 1) AS web,
-      COUNT(*) FILTER (WHERE is_youtube + is_tiktok + is_web > 0) AS any_channel,
-      COUNT(*) FILTER (WHERE is_youtube + is_tiktok + is_web = 3) AS all_channels,
-      COUNT(*) FILTER (WHERE is_youtube + is_tiktok + is_web = 0) AS no_channel
-      FROM drama_trailers WHERE deleted_at IS NULL`),
     group("year"), group("month"),
     db.prepare(`SELECT t.content_id, c.short AS category, COUNT(*) AS count
       ${dramaTrailerTaxonomyScope} WHERE t.deleted_at IS NULL GROUP BY t.content_id ORDER BY category, t.content_id`),
@@ -375,6 +360,5 @@ export async function getDramaTrailerStatistics(db: D1Database) {
     by_category: categories.results,
     by_sub_category: subCategories.results,
     by_status: statuses.results,
-    publication: channels.results[0],
   };
 }

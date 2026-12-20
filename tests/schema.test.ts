@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
 describe("Connect schema migrations", () => {
-  it("removes google_indexing and adds the trailer parent and episode columns", async () => {
+  it("removes retired schema objects and keeps trailer episode relationships", async () => {
     const retired = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'google_indexing'",
     ).all();
@@ -17,6 +17,9 @@ describe("Connect schema migrations", () => {
     expect(columns).toContainEqual(expect.objectContaining({
       name: "ep", notnull: 1, dflt_value: "1",
     }));
+    for (const name of ["is_youtube", "is_tiktok", "is_web"]) {
+      expect(columns.map((column) => column.name)).not.toContain(name);
+    }
 
     const triggers = (await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'drama_trailers'",
@@ -33,9 +36,12 @@ describe("Connect schema migrations", () => {
     expect(indexes).toContainEqual(expect.objectContaining({
       name: "idx_drama_trailers_parent_ep", unique: 1,
     }));
+    for (const channel of ["youtube", "tiktok", "web"]) {
+      expect(indexes.map((index) => index.name)).not.toContain(`idx_drama_trailers_${channel}`);
+    }
 
     const migrations = await env.DB.prepare(
-      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?, ?, ?) ORDER BY name",
+      "SELECT name FROM d1_migrations WHERE name IN (?, ?, ?, ?, ?, ?, ?) ORDER BY name",
     ).bind(
       "0017_google_indexing.sql",
       "0018_remove_google_indexing.sql",
@@ -43,6 +49,7 @@ describe("Connect schema migrations", () => {
       "0020_drama_trailer_self_parent_episodes.sql",
       "0021_drama_webp_jobs.sql",
       "0022_drama_trailer_manual_reparent.sql",
+      "0027_remove_drama_trailer_publication_flags.sql",
     ).all();
     expect(migrations.results).toEqual([
       { name: "0017_google_indexing.sql" },
@@ -51,6 +58,7 @@ describe("Connect schema migrations", () => {
       { name: "0020_drama_trailer_self_parent_episodes.sql" },
       { name: "0021_drama_webp_jobs.sql" },
       { name: "0022_drama_trailer_manual_reparent.sql" },
+      { name: "0027_remove_drama_trailer_publication_flags.sql" },
     ]);
     expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });

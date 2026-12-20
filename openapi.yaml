@@ -582,9 +582,6 @@ components:
         concluding_remarks: { $ref: "#/components/schemas/DramaTrailerProse" }
         soundtrack: { $ref: "#/components/schemas/DramaTrailerSoundtrack" }
         status: { $ref: "#/components/schemas/DramaTrailerStatus" }
-        is_youtube: { type: boolean }
-        is_tiktok: { type: boolean }
-        is_web: { type: boolean }
     DramaTrailerCreate:
       type: object
       additionalProperties: false
@@ -600,9 +597,6 @@ components:
           maxLength: 120
           pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
           description: Optional parent Drama Trailer ID. Omit, send null, or send this trailer's own ID for a root trailer; otherwise must reference an existing active Drama Trailer. Immutable after create.
-        is_youtube: { type: boolean, default: false }
-        is_tiktok: { type: boolean, default: false }
-        is_web: { type: boolean, default: false }
     DramaTrailerRecord:
       type: object
       required: [drama_trailer, meta]
@@ -612,7 +606,7 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [category, sub_category, publish_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph, is_youtube, is_tiktok, is_web]
+            - required: [category, sub_category, publish_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph]
           properties:
             <<: *dramaTrailerFields
             category: { type: string, readOnly: true, description: The short Content Plan category label., example: Life }
@@ -672,7 +666,7 @@ components:
             total_pages: { type: integer }
     DramaTrailerStatistics:
       type: object
-      required: [total, active, deleted, by_year, by_month, by_category, by_sub_category, by_status, publication]
+      required: [total, active, deleted, by_year, by_month, by_category, by_sub_category, by_status]
       properties:
         total: { type: integer }
         active: { type: integer }
@@ -704,17 +698,6 @@ components:
           items:
             type: object
             properties: { status: { $ref: "#/components/schemas/DramaTrailerStatus" }, count: { type: integer } }
-        publication:
-          type: object
-          description: Counts among active trailers only.
-          required: [youtube, tiktok, web, any_channel, all_channels, no_channel]
-          properties:
-            youtube: { type: integer }
-            tiktok: { type: integer }
-            web: { type: integer }
-            any_channel: { type: integer }
-            all_channels: { type: integer }
-            no_channel: { type: integer }
     DramaContentLanguage:
       type: string
       enum: [th, en]
@@ -2557,9 +2540,6 @@ paths:
         - &dramaGenre { name: genre, in: query, schema: { type: string } }
         - &dramaCast { name: people_id, in: query, schema: { type: string } }
         - &dramaStatus { name: status, in: query, schema: { $ref: "#/components/schemas/DramaTrailerStatus" } }
-        - &dramaYouTube { name: is_youtube, in: query, schema: { type: boolean } }
-        - &dramaTikTok { name: is_tiktok, in: query, schema: { type: boolean } }
-        - &dramaWeb { name: is_web, in: query, schema: { type: boolean } }
         - &dramaIncludeDeleted { name: include_deleted, in: query, schema: { type: boolean, default: false } }
         - &dramaSort
           name: sort
@@ -2615,9 +2595,6 @@ paths:
         - *dramaGenre
         - *dramaCast
         - *dramaStatus
-        - *dramaYouTube
-        - *dramaTikTok
-        - *dramaWeb
         - *dramaIncludeDeleted
         - *dramaSort
         - *dramaOrder
@@ -2644,7 +2621,7 @@ paths:
       summary: Get trailer totals and active-record breakdowns
       responses:
         "200":
-          description: Counts by period, category and subcategory (with IDs and labels), production status, and publication channels.
+          description: Counts by period, category and subcategory (with IDs and labels), and production status.
           content:
             application/json:
               schema:

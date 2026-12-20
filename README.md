@@ -715,7 +715,7 @@ Migration `0005_drama_trailers.sql` adds:
 
 | Table | Contents |
 | --- | --- |
-| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_date`, inspiration, plot, concluding remarks, production status, publication flags, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
+| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_date`, inspiration, plot, concluding remarks, production status, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
 | `drama_trailer_people` | Ordered cast. Foreign keys to the trailer and `population.people_id`; both cast IDs and positions are unique per trailer. Physical deletion of referenced records is restricted. |
 | `drama_trailer_change_log` | Per-version create, update, delete, and restore history, including before/after snapshots and changed fields. Written in the same D1 transaction as the trailer and cast. |
 
@@ -768,8 +768,8 @@ Single-record REST and MCP responses use `{ data: { drama_trailer, meta } }`,
 with the assigned numeric `id` inside `drama_trailer` and `version`,
 `created_at`, `updated_at`, and `deleted_at` inside `meta`. The production
 reference JSON is in [`tests/fixtures/after-the-rain.json`](./tests/fixtures/after-the-rain.json);
-its `id: null` placeholder is omitted in create requests. Nested JSON and
-publication flags are returned as native objects, arrays, and booleans.
+its `id: null` placeholder is omitted in create requests. Nested JSON is
+returned as native objects and arrays.
 
 - IDs are lowercase kebab-case, including after soft deletion. `search`,
   `statistics`, and `check-duplicate` are reserved. Year is an integer from
@@ -786,9 +786,7 @@ publication flags are returned as native objects, arrays, and booleans.
   `music_version` and `selection_reason` can be `null`. Use the Songs API for
   song titles, artist metadata, and canonical lyrics.
 - `status`: `draft`, `planned`, `in-production`, `produced`, `published`, or
-  `archived`. `is_youtube`, `is_tiktok`, and `is_web` default to `false`;
-  set them only for actual channel publication. A status change never
-  changes the flags or publishes anything.
+  `archived`. Changing status does not publish the trailer.
 
 Creates require `drama_trailer_id`, `title_th`, `title_en`, `year`, `month`,
 `original_news_source`, `people_id`, `lead_character_role`, `content_id`, `sub_category_id`, `genre`,
@@ -808,9 +806,7 @@ with `null`, or preserves it when omitted. It cannot be filtered or sorted.
 
 `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
 a song's `duration_seconds` does not describe the trailer. Derive
-`scene_count` from `storyboard.length`. A trailer has no `publication`
-object; use the three channel booleans. The statistics `publication` object
-contains aggregate counts.
+`scene_count` from `storyboard.length`.
 
 Migration `0026_drama_trailer_content_taxonomy.sql` replaces legacy taxonomy
 columns using the verified mapping and aborts if any existing row is unmapped.
@@ -819,6 +815,15 @@ approved release, take a D1 recovery bookmark and coordinate applying `0025`
 then `0026` with deploying the compatible Worker: the old Worker uses the
 removed columns. Verify row counts, foreign keys, and authenticated reads
 after the cutover.
+
+Migration `0027_remove_drama_trailer_publication_flags.sql` drops the three
+channel flags and their indexes. REST and MCP reject those fields in writes
+and filters, and trailer statistics no longer include channel counts. Existing
+audit entries and `publish_date` values are preserved. For an approved rollout,
+take a private D1 export and a Time Travel bookmark, then deploy the compatible
+Worker from `main` before applying `0027`: the new Worker works with either
+schema, while the previous Worker needs the old columns. Verify authenticated
+REST and MCP reads, the schedule view, and foreign keys after the migration.
 
 ### REST and MCP
 
@@ -831,7 +836,7 @@ migration, using the existing `people:read` / `people:write` scopes.
 | --- | --- | --- |
 | `GET /` | `list_drama_trailers` | Paginate, filter, and sort. |
 | `GET /search` | `search_drama_trailers` | Search and apply list filters. |
-| `GET /statistics` | `get_drama_trailer_statistics` | Totals, breakdowns, and publication counts. |
+| `GET /statistics` | `get_drama_trailer_statistics` | Totals and active-record breakdowns. |
 | `GET /{drama_trailer_id}` | `get_drama_trailer` | Read one record; `include_deleted=true` includes a deleted record. |
 | `POST /check-duplicate` | `check_duplicate_drama_trailer` | Accepts `{ drama_trailer_id }`; includes deleted IDs, does not reserve the ID. |
 | `POST /` | `create_drama_trailer` | Create; MCP accepts `{ drama_trailer }`. |
@@ -840,9 +845,8 @@ migration, using the existing `people:read` / `people:write` scopes.
 | `POST /{drama_trailer_id}/restore` | `restore_drama_trailer` | Restore; MCP accepts `{ drama_trailer_id, version }`. |
 
 List and search accept `year`, `month`, `content_id`, `sub_category_id`, `genre`,
-`people_id`, `status`, `is_youtube`, `is_tiktok`, `is_web`, and
-`include_deleted`. REST booleans in query strings use `true` or `false`; JSON
-bodies and MCP use booleans. Sort with `sort=id|drama_trailer_id|title_th|title_en|year|month|created_at|updated_at`
+`people_id`, `status`, and `include_deleted`. REST accepts `true` or `false`
+for `include_deleted`; MCP uses a boolean. Sort with `sort=id|drama_trailer_id|title_th|title_en|year|month|created_at|updated_at`
 and `order=asc|desc`. Responses use `{ data, pagination }`; search also echoes
 `query.q`. `q` matches normalized substrings in the Thai and English titles,
 ID, taxonomy IDs and labels, preserved legacy taxonomy terms, news summary,
@@ -853,9 +857,6 @@ Statistics report `total`, `active`, `deleted`, and active-only breakdowns
 `by_year`, `by_month` (calendar month across years), `by_category`,
 `by_sub_category`, and `by_status`. The taxonomy breakdowns include their
 labels and canonical IDs, including the parent `content_id` for subcategories.
-The active-only `publication` counts are
-`youtube`, `tiktok`, `web`, `any_channel` (at least one), `all_channels` (all
-three), and `no_channel`.
 
 Fetch the record before updating, deleting, or restoring. Pass `If-Match`
 or `?version=` to REST and `version` to MCP. PATCH replaces any supplied
@@ -886,15 +887,15 @@ create, read back the record and compare the intended values.
 **Update through MCP:** Read the record and verify any changed cast or
 soundtrack references. For example, if an isolated test record with ID
 `after-the-rain` has `meta.version: 1`, `update_drama_trailer` can accept
-`{"drama_trailer_id":"after-the-rain","version":1,"patch":{"is_web":true}}`.
-Use the actual version and confirmed channel status in real calls. If a
+`{"drama_trailer_id":"after-the-rain","version":1,"patch":{"publish_date":"2026-11-10"}}`.
+Use the actual version and confirmed publication date in real calls. If a
 conflict occurs, fetch and review the current record before retrying.
 After success, read back the new version and confirm the updated fields.
 The same validation runs on REST and MCP writes; there is no dry-run tool.
 
 ```sh
 curl -H "Authorization: Bearer $API_TOKEN" \
-  'http://127.0.0.1:8787/v1/drama/trailers?year=2026&is_web=true'
+  'http://127.0.0.1:8787/v1/drama/trailers?year=2026&status=published'
 
 curl -X PATCH -H "Authorization: Bearer $API_TOKEN" \
   -H 'Content-Type: application/json' -H 'If-Match: "1"' \
@@ -921,7 +922,7 @@ the migration has applied.
 | `the-day-no-one-sees-us` | ผู้สำเร็จการศึกษาใหม่ที่กำลังหางาน | Recent Graduate Seeking Work |
 
 Before resuming writes, verify authenticated REST and MCP reads and discovery,
-check the published flags and ordered cast against the backup, and confirm no
+check the ordered cast against the backup, and confirm no
 migrations are pending.
 
 To register the reference after the migration, verify the existing active

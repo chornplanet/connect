@@ -143,9 +143,6 @@ const dramaStatisticsResult = z.strictObject({
     by_category: z.array(contentCategoryId.extend({ category: z.string(), count })),
     by_sub_category: z.array(contentSubcategoryId.extend({ sub_category: z.string(), count })),
     by_status: z.array(z.strictObject({ status: dramaTrailerRecord.shape.drama_trailer.shape.status, count })),
-    publication: z.strictObject({
-      youtube: count, tiktok: count, web: count, any_channel: count, all_channels: count, no_channel: count,
-    }),
   }),
 });
 
@@ -269,15 +266,15 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     dramaTrailerIdInput.extend({ include_deleted: optionalFlag }),
     async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }),
     false, dramaResult);
-  dramaTrailer("list_drama_trailers", "List Drama Trailers by period, content_id, sub_category_id, cast, status, or publication channels.",
+  dramaTrailer("list_drama_trailers", "List Drama Trailers by period, content_id, sub_category_id, genre, cast, or status.",
     dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query), false, dramaPage);
-  dramaTrailer("search_drama_trailers", "Search Thai and English Drama Trailer text; filter by period, content_id, sub_category_id, cast, or publication.",
+  dramaTrailer("search_drama_trailers", "Search Thai and English Drama Trailer text using the same filters as list_drama_trailers.",
     dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query),
     false, dramaPage.extend({ query: z.strictObject({ q: z.string() }) }));
   dramaTrailer("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
     dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }),
     false, dramaDuplicateResult);
-  dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, Content Plan taxonomy (IDs and labels), status, and publication channels.",
+  dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, Content Plan taxonomy (IDs and labels), and status.",
     z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
   dramaTrailer("create_drama_trailer", "Create a Drama Trailer with existing Drama cast and matching active content_id and sub_category_id. Omit publish_date or send null if unknown. Omit parent_id, send null, or send the trailer's own ID for a root with ep 1.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),

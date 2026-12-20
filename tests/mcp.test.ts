@@ -415,7 +415,7 @@ describe("People MCP", () => {
       ["delete_song", { song_id: "denied-song", version: 1 }],
       ["restore_song", { song_id: "denied-song", version: 1 }],
       ["create_drama_trailer", { drama_trailer: { ...reference, drama_trailer_id } }],
-      ["update_drama_trailer", { drama_trailer_id, version: 1, patch: { is_web: false } }],
+      ["update_drama_trailer", { drama_trailer_id, version: 1, patch: { status: "draft" } }],
       ["delete_drama_trailer", { drama_trailer_id, version: 1 }],
       ["restore_drama_trailer", { drama_trailer_id, version: 1 }],
       ["create_drama_content", { drama_content: contentPayload(drama_trailer_id) }],
@@ -472,7 +472,6 @@ describe("People MCP", () => {
         additionalProperties: false,
         required: expect.arrayContaining(["storyboard", "people_id", "lead_character_role", "original_news_source"]),
         properties: {
-          is_web: { type: "boolean", default: false },
           lead_character_role: { type: "object", required: ["th", "en"], additionalProperties: false },
         },
       });
@@ -483,6 +482,10 @@ describe("People MCP", () => {
       expect(drama.drama_contract.create.properties).not.toHaveProperty("ep");
       expect(drama.drama_contract.patch.properties).not.toHaveProperty("parent_id");
       expect(drama.drama_contract.patch.properties).not.toHaveProperty("ep");
+      for (const flag of ["is_youtube", "is_tiktok", "is_web"]) {
+        expect(drama.drama_contract.create.properties).not.toHaveProperty(flag);
+        expect(drama.drama_contract.patch.properties).not.toHaveProperty(flag);
+      }
     }
   });
 
@@ -667,14 +670,27 @@ describe("People MCP", () => {
     expect((await call("get_drama_trailer", args, dot)).result.structuredContent).toEqual(created);
     expect((await call("check_duplicate_drama_trailer", args, dot)).result.structuredContent.data)
       .toMatchObject({ duplicate: true, conflict: { code: "DUPLICATE_DRAMA_TRAILER_ID" } });
-    expect((await call("list_drama_trailers", { is_web: true }, dot)).result.structuredContent.data).toContainEqual(created.data);
-    expect((await call("search_drama_trailers", { q: "หลังฝน", is_tiktok: true }, dot)).result.structuredContent.data)
+    expect((await call("list_drama_trailers", { content_id: "life", status: "draft", order: "desc" }, dot)).result.structuredContent.data)
       .toContainEqual(created.data);
+    expect((await call("search_drama_trailers", { q: "หลังฝน", sub_category_id: "disaster-and-recovery" }, dot)).result.structuredContent.data)
+      .toContainEqual(created.data);
+    for (const flag of ["is_youtube", "is_tiktok", "is_web"]) {
+      expect(created.data.drama_trailer).not.toHaveProperty(flag);
+      const invalidCreate = await call("create_drama_trailer", {
+        drama_trailer: { ...drama_trailer, drama_trailer_id: "mcp-retired-flag", [flag]: true },
+      });
+      const invalidPatch = await call("update_drama_trailer", { ...args, version: 1, patch: { [flag]: true } });
+      const invalidList = await call("list_drama_trailers", { [flag]: true }, dot);
+      const invalidSearch = await call("search_drama_trailers", { q: "หลังฝน", [flag]: true }, dot);
+      for (const result of [invalidCreate, invalidPatch, invalidList, invalidSearch]) {
+        expect(result.error ?? result.result?.isError).toBeTruthy();
+      }
+    }
     const lead_character_role = { th: "เจ้าของร้านอาหารร่วม", en: "Restaurant Co-owner" };
-    expect((await call("update_drama_trailer", { ...args, version: created.data.meta.version, patch: { is_web: false, lead_character_role } })).result.structuredContent.data)
-      .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true, lead_character_role }, meta: { version: 2 } });
+    expect((await call("update_drama_trailer", { ...args, version: created.data.meta.version, patch: { status: "produced", lead_character_role } })).result.structuredContent.data)
+      .toMatchObject({ drama_trailer: { status: "produced", lead_character_role }, meta: { version: 2 } });
     expect((await call("get_drama_trailer", args, dot)).result.structuredContent.data)
-      .toMatchObject({ drama_trailer: { is_web: false, is_tiktok: true }, meta: { version: 2 } });
+      .toMatchObject({ drama_trailer: { status: "produced", lead_character_role }, meta: { version: 2 } });
     expect((await call("delete_drama_trailer", { ...args, version: 1 })).result.structuredContent.error)
       .toMatchObject({ code: "VERSION_CONFLICT", details: { current_version: 2 } });
     expect((await call("delete_drama_trailer", { ...args, version: 2 })).result.structuredContent.data.meta.deleted_at).not.toBeNull();
@@ -701,6 +717,7 @@ describe("People MCP", () => {
       parent_id: drama_trailer_id, ep: 3,
     });
     const restStats = await (await api("/api/drama/trailers/statistics")).json();
+    expect(restStats).not.toHaveProperty("data.publication");
     expect((await call("get_drama_trailer_statistics", {}, dot)).result.structuredContent).toEqual(restStats);
   });
 
