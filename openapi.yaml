@@ -548,7 +548,7 @@ components:
       type: object
       minProperties: 1
       additionalProperties: false
-      description: Supplied objects and arrays replace their current values. The resulting content_id and sub_category_id must match active taxonomy. Omit publish_date to preserve it or send null to clear it. Labels, parent_id, and ep cannot be patched.
+      description: Supplied objects and arrays replace their current values. The resulting content_id and sub_category_id must match active taxonomy. Omit either date to preserve it or send null to clear it. Labels, parent_id, and ep cannot be patched.
       properties: &dramaTrailerFields
         title_th: { type: string, minLength: 1, maxLength: 300 }
         title_en: { type: string, minLength: 1, maxLength: 300 }
@@ -569,6 +569,11 @@ components:
           format: date
           nullable: true
           description: Trailer publication calendar date (YYYY-MM-DD), distinct from original_news_source.published_date.
+        publish_plan_date:
+          type: string
+          format: date
+          nullable: true
+          description: Planned publication calendar date (YYYY-MM-DD), independent of publish_date. Multiple trailers may share a date. Setting it does not publish the trailer.
         genre:
           type: array
           items: { $ref: "#/components/schemas/DramaTrailerLabel" }
@@ -585,7 +590,7 @@ components:
     DramaTrailerCreate:
       type: object
       additionalProperties: false
-      description: Supply matching active Content Plan IDs. Omit publish_date or send null if unknown. The category and sub_category labels are response-only.
+      description: Supply matching active Content Plan IDs. Omit publish_date or publish_plan_date, or send null, when unset. The category and sub_category labels are response-only.
       required: &dramaTrailerRequired [drama_trailer_id, title_th, title_en, year, month, original_news_source, people_id, lead_character_role, content_id, sub_category_id, genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status]
       properties:
         <<: *dramaTrailerFields
@@ -606,7 +611,7 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [category, sub_category, publish_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph]
+            - required: [category, sub_category, publish_date, publish_plan_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph]
           properties:
             <<: *dramaTrailerFields
             category: { type: string, readOnly: true, description: The short Content Plan category label., example: Life }
@@ -2540,13 +2545,17 @@ paths:
         - &dramaGenre { name: genre, in: query, schema: { type: string } }
         - &dramaCast { name: people_id, in: query, schema: { type: string } }
         - &dramaStatus { name: status, in: query, schema: { $ref: "#/components/schemas/DramaTrailerStatus" } }
+        - &dramaPlanDate { name: publish_plan_date, in: query, description: "Exact planned publication date.", schema: { type: string, format: date } }
+        - &dramaPlanFrom { name: publish_plan_date_from, in: query, description: "Earliest planned publication date, inclusive.", schema: { type: string, format: date } }
+        - &dramaPlanTo { name: publish_plan_date_to, in: query, description: "Latest planned publication date, inclusive. Must be on or after publish_plan_date_from when both are supplied.", schema: { type: string, format: date } }
         - &dramaIncludeDeleted { name: include_deleted, in: query, schema: { type: boolean, default: false } }
         - &dramaSort
           name: sort
           in: query
+          description: Sorting by publish_plan_date places unplanned trailers last in either direction.
           schema:
             type: string
-            enum: [id, drama_trailer_id, title_th, title_en, year, month, created_at, updated_at]
+            enum: [id, drama_trailer_id, title_th, title_en, year, month, created_at, updated_at, publish_plan_date]
             default: id
         - &dramaOrder { name: order, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
       responses:
@@ -2595,6 +2604,9 @@ paths:
         - *dramaGenre
         - *dramaCast
         - *dramaStatus
+        - *dramaPlanDate
+        - *dramaPlanFrom
+        - *dramaPlanTo
         - *dramaIncludeDeleted
         - *dramaSort
         - *dramaOrder

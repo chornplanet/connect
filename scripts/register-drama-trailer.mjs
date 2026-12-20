@@ -23,6 +23,7 @@ async function register() {
     ...input,
     parent_id: input.parent_id ?? input.drama_trailer_id,
     publish_date: input.publish_date ?? null,
+    publish_plan_date: input.publish_plan_date ?? null,
   };
   const collection = "/v1/drama/trailers";
   const item = `${collection}/${encodeURIComponent(trailer.drama_trailer_id)}?include_deleted=true`;

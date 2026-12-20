@@ -82,6 +82,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
           { name: "check_duplicate_drama_trailer", arguments: { drama_trailer_id: "every-step-still-matters" } },
         ],
         publication: "publish_date is the trailer's nullable YYYY-MM-DD publication date, separate from the news date. Omit or send null on create if unknown. On update, omit to preserve or send null to clear. It is not a filter or sort field.",
+        schedule_planning: "publish_plan_date is a nullable YYYY-MM-DD editorial date, independent of publish_date. Multiple trailers may share a date. Setting it does not publish the trailer. In list and search, use publish_plan_date for an exact match or publish_plan_date_from and publish_plan_date_to for inclusive bounds. Sort by publish_plan_date to put unplanned trailers last in either direction.",
       },
     } : {}),
     ...(contents ? {

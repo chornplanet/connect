@@ -30,8 +30,8 @@ import { getDramaPage, listDramaPages } from "../services/drama-page.service";
 import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import type { AppEnv } from "../types/env";
 import {
-  dramaTrailerIdInput, dramaTrailerInput, dramaTrailerList, dramaTrailerMcpFilters, dramaTrailerPatch,
-  dramaTrailerRecord, dramaTrailerSearch,
+  dramaTrailerIdInput, dramaTrailerInput, dramaTrailerMcpList, dramaTrailerMcpSearch, dramaTrailerPatch,
+  dramaTrailerRecord,
 } from "../schemas/drama-trailer.schema";
 import {
   englishInfoSchema,
@@ -266,20 +266,20 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     dramaTrailerIdInput.extend({ include_deleted: optionalFlag }),
     async ({ drama_trailer_id, include_deleted }) => ({ data: await getDramaTrailer(db, drama_trailer_id, include_deleted) }),
     false, dramaResult);
-  dramaTrailer("list_drama_trailers", "List Drama Trailers by period, content_id, sub_category_id, genre, cast, or status.",
-    dramaTrailerList.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query), false, dramaPage);
+  dramaTrailer("list_drama_trailers", "List Drama Trailers by planned publication date or inclusive date range, period, taxonomy, genre, cast, or status.",
+    dramaTrailerMcpList, (query) => listDramaTrailers(db, query), false, dramaPage);
   dramaTrailer("search_drama_trailers", "Search Thai and English Drama Trailer text using the same filters as list_drama_trailers.",
-    dramaTrailerSearch.extend(dramaTrailerMcpFilters), (query) => listDramaTrailers(db, query),
+    dramaTrailerMcpSearch, (query) => listDramaTrailers(db, query),
     false, dramaPage.extend({ query: z.strictObject({ q: z.string() }) }));
   dramaTrailer("check_duplicate_drama_trailer", "Check whether an ID is already used, including by deleted trailers.",
     dramaTrailerIdInput, async ({ drama_trailer_id }) => ({ data: await checkDuplicateDramaTrailer(db, drama_trailer_id) }),
     false, dramaDuplicateResult);
   dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, Content Plan taxonomy (IDs and labels), and status.",
     z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
-  dramaTrailer("create_drama_trailer", "Create a Drama Trailer with existing Drama cast and matching active content_id and sub_category_id. Omit publish_date or send null if unknown. Omit parent_id, send null, or send the trailer's own ID for a root with ep 1.",
+  dramaTrailer("create_drama_trailer", "Create a Drama Trailer with existing Drama cast and matching active content_id and sub_category_id. Omit publish_date and publish_plan_date or send null when unset. Omit parent_id, send null, or send the trailer's own ID for a root with ep 1.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),
     async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
-  dramaTrailer("update_drama_trailer", "Use the current version. Set taxonomy with content_id and sub_category_id; labels are read-only. Set publish_date to a calendar date or null to clear it. parent_id and ep cannot be changed.",
+  dramaTrailer("update_drama_trailer", "Use the current version. Set taxonomy with content_id and sub_category_id; labels are read-only. Set publish_date or publish_plan_date to a calendar date, omit to preserve, or send null to clear. parent_id and ep cannot be changed.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch })),
     }), true, dramaResult);

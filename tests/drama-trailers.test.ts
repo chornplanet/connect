@@ -41,6 +41,7 @@ describe("Drama Trailers", () => {
       category: "Life",
       sub_category: "Disaster & Recovery",
       publish_date: null,
+      publish_plan_date: null,
       parent_id: trailer.drama_trailer_id,
       ep: 1,
       id: expect.any(Number),
@@ -161,8 +162,12 @@ describe("Drama Trailers", () => {
     const legacySnapshot = env.DB.prepare(`SELECT snapshot FROM drama_trailer_change_log
       WHERE drama_trailer_id = 'episode-child-a-three' AND version = 1`);
     await env.DB.prepare(`UPDATE drama_trailer_change_log
-      SET snapshot = json_set(snapshot, '$.is_youtube', json('true'), '$.is_tiktok', json('false'), '$.is_web', json('true'))
+      SET snapshot = json_remove(json_set(snapshot, '$.is_youtube', json('true'),
+        '$.is_tiktok', json('false'), '$.is_web', json('true')), '$.publish_plan_date')
       WHERE drama_trailer_id = 'episode-child-a-three' AND version = 1`).run();
+    // Simulate a plan date backfilled after the previous version was written.
+    await env.DB.prepare(`UPDATE drama_trailers SET publish_plan_date = '2026-12-20'
+      WHERE drama_trailer_id = 'episode-child-a-three'`).run();
     const legacyBefore = await legacySnapshot.first();
     await reparent("episode-child-a-three", "episode-parent-b", 3);
     expect(await (await api(`${base}/episode-child-a-three`)).json()).toMatchObject({
@@ -171,8 +176,8 @@ describe("Drama Trailers", () => {
     const correction = await env.DB.prepare(`SELECT snapshot, previous_snapshot, changed_fields
       FROM drama_trailer_change_log WHERE drama_trailer_id = ? AND version = 2`)
       .bind("episode-child-a-three").first<{ snapshot: string; previous_snapshot: string; changed_fields: string }>();
-    expect(JSON.parse(correction!.snapshot)).toMatchObject({ parent_id: "episode-parent-b", ep: 3 });
-    expect(JSON.parse(correction!.previous_snapshot)).toMatchObject({ parent_id: "episode-parent-a", ep: 4 });
+    expect(JSON.parse(correction!.snapshot)).toMatchObject({ parent_id: "episode-parent-b", ep: 3, publish_plan_date: "2026-12-20" });
+    expect(JSON.parse(correction!.previous_snapshot)).toMatchObject({ parent_id: "episode-parent-a", ep: 4, publish_plan_date: "2026-12-20" });
     for (const flag of retiredFlags) {
       expect(JSON.parse(correction!.snapshot)).not.toHaveProperty(flag);
       expect(JSON.parse(correction!.previous_snapshot)).not.toHaveProperty(flag);
@@ -231,6 +236,54 @@ describe("Drama Trailers", () => {
     await code(await api(`${path}/restore?version=5`, { method: "POST" }), 400, "INVALID_CONTENT_SUBCATEGORY");
     expect((await api(`${subcategory}/restore?version=2`, { method: "POST" })).status).toBe(200);
     expect((await api(`${path}/restore?version=5`, { method: "POST" })).status).toBe(200);
+  });
+
+  it("plans, filters, sorts, and clears planned dates independently of publication", async () => {
+    const ids = ["schedule-late", "schedule-first", "schedule-same-day", "schedule-unplanned"];
+    const [late, first, sameDay, unplanned] = ids;
+    const firstDate = "2028-02-29";
+    const lateDate = "2028-03-01";
+    const actualDate = "2026-12-20";
+    for (const [index, id] of ids.entries()) {
+      const response = await api(base, jsonBody({
+        ...trailer, drama_trailer_id: id, soundtrack: unselected, status: "planned",
+        publish_date: actualDate, publish_plan_date: [lateDate, firstDate, firstDate, undefined][index],
+      }));
+      expect(response.status).toBe(201);
+    }
+    const matches = async (query: string) => {
+      const response = await api(`${base}/search?q=schedule-&${query}`);
+      expect(response.status).toBe(200);
+      const { data } = await response.json<{ data: { drama_trailer: { drama_trailer_id: string } }[] }>();
+      return data.map(({ drama_trailer }) => drama_trailer.drama_trailer_id);
+    };
+    expect(await matches(`publish_plan_date=${firstDate}`)).toEqual([first, sameDay]);
+    expect(await matches(`publish_plan_date_from=${firstDate}&publish_plan_date_to=${lateDate}&sort=publish_plan_date`))
+      .toEqual([first, sameDay, late]);
+    expect(await matches(`publish_plan_date_from=${lateDate}`)).toEqual([late]);
+    expect(await matches(`publish_plan_date_to=${firstDate}`)).toEqual([first, sameDay]);
+    expect(await matches("sort=publish_plan_date")).toEqual([first, sameDay, late, unplanned]);
+    expect(await matches("sort=publish_plan_date&order=desc")).toEqual([late, sameDay, first, unplanned]);
+    expect(await (await api(`${base}?publish_plan_date=${firstDate}&limit=1&page=2`)).json())
+      .toMatchObject({ data: [{ drama_trailer: { drama_trailer_id: sameDay } }], pagination: { total: 2 } });
+    for (const query of [`publish_plan_date_from=${lateDate}&publish_plan_date_to=${firstDate}`, "publish_plan_date=2027-02-29"]) {
+      const response = await api(`${base}?${query}`);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { code: "VALIDATION_ERROR" } });
+    }
+    const path = `${base}/${first}`;
+    expect((await patch(path, 1, { publish_plan_date: "2028-04-31" })).status).toBe(400);
+    await expect(env.DB.prepare("UPDATE drama_trailers SET publish_plan_date = ? WHERE drama_trailer_id = ?")
+      .bind("2028-04-31", first).run()).rejects.toThrow(/check constraint/i);
+    expect(await (await patch(path, 1, { title_en: "Updated schedule title" })).json())
+      .toMatchObject({ data: { drama_trailer: { publish_plan_date: firstDate } } });
+    expect(await (await patch(path, 2, { publish_plan_date: null })).json())
+      .toMatchObject({ data: { drama_trailer: { publish_plan_date: null, publish_date: actualDate, status: "planned" } } });
+    const log = await env.DB.prepare(`SELECT changed_fields,
+      json_extract(previous_snapshot, '$.publish_plan_date') AS previous_date,
+      json_extract(snapshot, '$.publish_plan_date') AS next_date
+      FROM drama_trailer_change_log WHERE drama_trailer_id = ? AND version = 3`).bind(first).first();
+    expect(log).toEqual({ changed_fields: '["publish_plan_date"]', previous_date: firstDate, next_date: null });
   });
 
   it("rejects missing and deleted parents and enforces active parents in D1", async () => {
@@ -327,6 +380,7 @@ describe("Drama Trailers", () => {
     { category: "Life" },
     { sub_category: "Disaster & Recovery" },
     { publish_date: "2026-02-29" },
+    { publish_plan_date: "2026-02-29" },
     { people_id: [trailer.people_id[0], trailer.people_id[0]] },
     { people_id: [peopleSeed.find((person) => !person.is_drama)!.people_id] },
     { original_news_source: { ...trailer.original_news_source, link: "file:///source" } },

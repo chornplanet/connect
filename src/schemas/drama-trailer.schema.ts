@@ -48,6 +48,7 @@ const taxonomy = {
   sub_category_id: contentSubcategoryId.shape.sub_category_id.describe("ID of an active subcategory under content_id."),
 };
 const publishDate = z.iso.date().nullable().describe("Trailer publication date (YYYY-MM-DD), separate from the source news date.");
+const publishPlanDate = z.iso.date().nullable().describe("Planned publication date (YYYY-MM-DD), independent of publish_date. Multiple trailers may share a date.");
 
 const fields = z.strictObject({
   title_th: title,
@@ -62,6 +63,7 @@ const fields = z.strictObject({
     .describe("Thai and English role or occupation of people_id[0] in this story, independent of the Population role."),
   ...taxonomy,
   publish_date: publishDate,
+  publish_plan_date: publishPlanDate,
   genre: z.array(label),
   inspiration: prose,
   plot: prose,
@@ -84,12 +86,14 @@ export const dramaTrailerInput = fields.extend({
   ...dramaTrailerIdInput.shape,
   parent_id: parentId.default(null),
   publish_date: publishDate.default(null),
+  publish_plan_date: publishPlanDate.default(null),
 }).refine(({ storyboard, soundtrack }) => soundtrack.matching_lyrics.every(({ image_numbers }) =>
   image_numbers.every((number) => number <= storyboard.length)), {
   path: ["soundtrack", "matching_lyrics"], message: "Every lyric image number must refer to a storyboard scene",
 });
 export const dramaTrailerPatch = fields.partial().extend({
   publish_date: publishDate.optional().describe("Set a trailer publication date (YYYY-MM-DD), send null to clear, or omit to preserve it."),
+  publish_plan_date: publishPlanDate.optional().describe("Set a planned publication date (YYYY-MM-DD), send null to clear, or omit to preserve it."),
 }).refine((value) => Object.keys(value).length > 0, "At least one field is required")
   .describe("Supply at least one field. Supplied nested objects and arrays replace their stored values. parent_id and ep are immutable.");
 
@@ -129,20 +133,35 @@ const filters = {
   genre: label.optional(),
   people_id: peopleIdSchema.optional(),
   status: status.optional(),
+  publish_plan_date: z.iso.date().optional().describe("Match this exact planned publication date."),
+  publish_plan_date_from: z.iso.date().optional().describe("Earliest planned publication date, inclusive."),
+  publish_plan_date_to: z.iso.date().optional().describe("Latest planned publication date, inclusive."),
   include_deleted: booleanQuerySchema,
-  sort: z.enum(["id", "drama_trailer_id", "title_th", "title_en", "year", "month", "created_at", "updated_at"]).default("id"),
+  sort: z.enum(["id", "drama_trailer_id", "title_th", "title_en", "year", "month", "created_at", "updated_at", "publish_plan_date"])
+    .default("id").describe("Sorting by publish_plan_date places unplanned trailers last in either direction."),
   order: z.enum(["asc", "desc"]).default("asc"),
 };
-export const dramaTrailerList = z.strictObject(filters);
-export const dramaTrailerSearch = dramaTrailerList.extend({ q: z.string().trim().min(1).max(100) });
+function validPlanRange({ publish_plan_date_from, publish_plan_date_to }: {
+  publish_plan_date_from?: string;
+  publish_plan_date_to?: string;
+}) {
+  return publish_plan_date_from === undefined || publish_plan_date_to === undefined || publish_plan_date_from <= publish_plan_date_to;
+}
 
-export const dramaTrailerMcpFilters = {
+const planRangeError = { path: ["publish_plan_date_to"], message: "publish_plan_date_to must be on or after publish_plan_date_from" };
+const searchTerm = { q: z.string().trim().min(1).max(100) };
+export const dramaTrailerList = z.strictObject(filters).refine(validPlanRange, planRangeError);
+export const dramaTrailerSearch = dramaTrailerList.safeExtend(searchTerm);
+
+const mcpFilters = {
   page: z.number().int().min(1).default(1),
   limit: z.number().int().min(1).max(10).default(5),
   year: year.optional(),
   month: month.optional(),
   include_deleted: z.boolean().optional(),
 };
+export const dramaTrailerMcpList = z.strictObject({ ...filters, ...mcpFilters }).refine(validPlanRange, planRangeError);
+export const dramaTrailerMcpSearch = dramaTrailerMcpList.safeExtend(searchTerm);
 
 export type DramaTrailerInput = z.infer<typeof dramaTrailerInput>;
 export type DramaTrailer = Omit<DramaTrailerInput, "parent_id"> & { parent_id: string; ep: number };
