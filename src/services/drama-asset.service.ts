@@ -1,67 +1,23 @@
-import { dramaAssetKey, dramaImageEntries, dramaVideoManifest, readDramaImageManifest } from "../lib/drama-media";
 import { ApiError } from "../lib/errors";
-import { MAX_BODY_BYTES } from "../lib/http";
 import type { AppEnv } from "../types/env";
 import { getDramaTrailer } from "./drama-trailer.service";
+import { saveMediaReadiness, verifyDramaMedia } from "./drama-webp.service";
 
-type Kind = "image" | "video";
-type Check = { status: "ready" | "manifest_missing" | "manifest_invalid" | "assets_missing"; missing: string[] };
-
-async function verify(data: R2Bucket, assets: R2Bucket, path: string, id: string, kind: Kind): Promise<Check> {
-  const key = path.slice(1);
-  const directory = key.slice(0, -(kind.length + ".json".length + 1));
-  const object = await data.get(key);
-  if (!object) return { status: "manifest_missing", missing: [] };
-  if (object.size > MAX_BODY_BYTES || object.customMetadata?.deleted_at) {
-    await object.body.cancel();
-    return { status: "manifest_invalid", missing: [] };
-  }
-
-  let sources: string[] = [];
-  if (kind === "image") {
-    const stored = await readDramaImageManifest(object, id);
-    if (stored) {
-      for (const { image, variants } of dramaImageEntries(stored.manifest)) {
-        if (!image.is_remove) sources.push(image.src);
-        sources.push(...variants.map(({ variant }) => variant.src));
-      }
-    }
-  } else {
-    try {
-      const result = dramaVideoManifest.safeParse(await object.json());
-      if (result.success && result.data.drama_trailer_id === id) sources = result.data.vdo.short.map(({ src }) => src);
-    } catch {
-      return { status: "manifest_invalid", missing: [] };
-    }
-  }
-  const paths = [...new Set(sources)];
-  const keys = paths.map((src) => dramaAssetKey(src, directory));
-  if (!keys.length || keys.some((key) => key === null)) {
-    return { status: "manifest_invalid", missing: [] };
-  }
-
-  const missing: string[] = [];
-  for (let offset = 0; offset < paths.length; offset += 5) {
-    const batch = keys.slice(offset, offset + 5);
-    const objects = await Promise.all(batch.map((key) => assets.head(key!)));
-    for (const [index, asset] of objects.entries()) {
-      if (!asset || asset.size === 0 || asset.customMetadata?.deleted_at) missing.push(paths[offset + index]);
-    }
-  }
-  return { status: missing.length ? "assets_missing" : "ready", missing };
-}
-
-// Invoked by the trailer's existing coordinator: manifest writes and lifecycle
-// changes cannot interleave with verification.
+// Invoked by the per-trailer coordinator so manifest writes cannot interleave.
 export async function refreshDramaAssets(env: AppEnv, id: string) {
-  const { drama_trailer: trailer } = await getDramaTrailer(env.DB, id);
-  const { DRAMA_CONTENT_BUCKET: data, DRAMA_ASSET_BUCKET: assets } = env;
-  if (!data || !assets) throw new ApiError(503, "DRAMA_ASSET_STORAGE_UNAVAILABLE", "Drama data and asset storage must be configured.");
-  const image = await verify(data, assets, trailer.data_path.image, id, "image");
-  const video = await verify(data, assets, trailer.data_path.video, id, "video");
-  const is_asset_image = image.status === "ready";
-  const is_asset_video = video.status === "ready";
-  await env.DB.prepare(`UPDATE drama_trailers SET is_asset_image = ?, is_asset_video = ?
-    WHERE drama_trailer_id = ? AND deleted_at IS NULL`).bind(Number(is_asset_image), Number(is_asset_video), id).run();
-  return { drama_trailer_id: id, is_asset_image, is_asset_video, image, video };
+  const { drama_trailer: { year } } = await getDramaTrailer(env.DB, id);
+  if (!env.DRAMA_CONTENT_BUCKET || !env.DRAMA_ASSET_BUCKET) {
+    throw new ApiError(503, "DRAMA_ASSET_STORAGE_UNAVAILABLE", "Drama data and asset storage must be configured.");
+  }
+  const [imageCheck, videoCheck] = await verifyDramaMedia(env, id, year);
+  const image = imageCheck.status === "fulfilled" ? imageCheck.value : null;
+  const video = videoCheck.status === "fulfilled" ? videoCheck.value : null;
+  const saved = await saveMediaReadiness(env.DB, id, year, image && image.status === "ready", video && video.status === "ready");
+  if (!image || !video || !saved) {
+    throw new ApiError(503, "DRAMA_ASSET_STORAGE_UNAVAILABLE", "Drama assets could not be verified. Retry to resume.");
+  }
+  return {
+    drama_trailer_id: id, is_asset_image: Boolean(saved.is_asset_image),
+    is_asset_video: Boolean(saved.is_asset_video), image, video,
+  };
 }

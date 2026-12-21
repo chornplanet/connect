@@ -715,7 +715,7 @@ Migration `0005_drama_trailers.sql` adds:
 
 | Table | Contents |
 | --- | --- |
-| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_date` and `publish_plan_date`, inspiration, plot, concluding remarks, production status, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
+| `drama_trailers` | D1 numeric `id`, unique immutable `drama_trailer_id`, Thai and English titles, `year`, `month`, Content Plan `content_id` and `sub_category_id`, nullable `publish_plan_date`, inspiration, plot, concluding remarks, production status, readiness and publication flags, record version and UTC timestamps. Stores `original_news_source`, `genre`, `storyboard`, and `soundtrack` as checked JSON text. |
 | `drama_trailer_people` | Ordered cast. Foreign keys to the trailer and `population.people_id`; both cast IDs and positions are unique per trailer. Physical deletion of referenced records is restricted. |
 | `drama_trailer_change_log` | Per-version create, update, delete, and restore history, including before/after snapshots and changed fields. Written in the same D1 transaction as the trailer and cast. |
 
@@ -799,16 +799,13 @@ is valid. Responses include `category` (the category's `short` label) and
 An inactive or unknown category returns `400 INVALID_CONTENT_CATEGORY`; an
 inactive, unknown, or mismatched subcategory returns `400 INVALID_CONTENT_SUBCATEGORY`.
 
-`publish_date` is a calendar date (`YYYY-MM-DD`), separate from
-`original_news_source.published_date`. The response always includes it.
-Omit it or send `null` on create if unknown. PATCH sets it to a date, clears it
-with `null`, or preserves it when omitted. It cannot be filtered or sorted.
-
-`publish_plan_date` is the planned publication day (`YYYY-MM-DD`). It is stored
-independently of `publish_date` and is always returned. Omit it or send `null`
+`publish_plan_date` is the planned publication day (`YYYY-MM-DD`) and is
+always returned. Omit it or send `null`
 on create for an unplanned trailer. On PATCH, send a date to set it, `null` to
 clear it, or omit it to preserve it. Multiple trailers may share a date.
 Setting it does not publish a trailer or reserve a weekly Content Plan slot.
+Read `is_published` to see whether Connect confirmed inclusion in
+`drama/overview.json`. The flag is read-only and clears on readiness loss.
 
 `tagline_th`, `tagline_en`, and trailer `duration` are unsupported;
 a song's `duration_seconds` does not describe the trailer. Derive
@@ -825,18 +822,15 @@ after the cutover.
 Migration `0027_remove_drama_trailer_publication_flags.sql` drops the three
 channel flags and their indexes. REST and MCP reject those fields in writes
 and filters, and trailer statistics no longer include channel counts. Existing
-audit entries and `publish_date` values are preserved. For an approved rollout,
+audit entries and trailer dates were preserved. For an approved rollout,
 take a private D1 export and a Time Travel bookmark, then deploy the compatible
 Worker from `main` before applying `0027`: the new Worker works with either
 schema, while the previous Worker needs the old columns. Verify authenticated
 REST and MCP reads, the schedule view, and foreign keys after the migration.
 
-Migration `0028_drama_trailer_publish_plan_date.sql` copies existing
-`publish_date` values into the new field once, including for soft-deleted
-trailers. Existing versions and audit entries are preserved. For an approved
-rollout, confirm pending migrations, take a private D1 export and Time Travel
-bookmark, and apply `0028` before deploying the compatible Worker from `main`.
-Verify the backfill, foreign keys, and authenticated REST and MCP reads.
+Migration `0028_drama_trailer_publish_plan_date.sql` initialized the plan date
+from the previous date field, including for soft-deleted trailers. See the
+[media readiness rollout](#media-readiness-rollout) for the follow-up migrations.
 
 ### REST and MCP
 
@@ -1148,8 +1142,10 @@ booleans to trailer records. They default to `false`. Set `R2_ASSET_BUCKET`
 alongside `R2_DATA_BUCKET` for local development and deployment. After the
 parent project's asset preparation, call authenticated
 `POST /v1/drama/trailers/{drama_trailer_id}/asset-readiness`.
-Connect reads both manifests from the data bucket and verifies each `src`
-in the asset bucket. Each result reports its own status and missing paths.
+Connect reads both manifests from the data bucket and verifies the WebP and
+Open Graph variants and the intro MP4 independently in the asset bucket.
+Each result reports its own status and unavailable paths. Hub checks original
+PNGs on the local mount; those files are excluded from R2 asset readiness.
 GET and list return the last verified flags; they do not scan R2. A replaced
 manifest or soft-deleted trailer clears the relevant readiness flags without
 incrementing the editorial version. `is_cdn_data` still measures JSON and
@@ -1325,12 +1321,14 @@ the Connect API bearer and no body:
 
 | Endpoint | Behavior |
 | --- | --- |
-| `POST /v1/build_webp/start` | Hub generates missing WebP and Open Graph variants and uploads them and the required intro MP4. Connect verifies R2, writes generation markers, regenerates the Drama overview, and cleans R2 base PNGs. It then calls Hub for local cleanup automatically. |
+| `POST /v1/build_webp/start` | Hub checks local base PNGs and uploads missing WebP/Open Graph variants and the intro MP4. Connect verifies image and video readiness independently. When both and `is_cdn_data` are ready, Connect regenerates the Drama overview, synchronizes publication, and cleans R2 base PNGs. Hub then runs local cleanup. |
 | `POST /v1/build_webp/clean_images` | Hub cleans verified leftovers for completed trailers. Connect then completes any remaining R2 base PNG cleanup. No encoding or upload is requested. |
-| `GET /v1/build_webp/jobs/<trailer-slug>` | Shows `status`, the current `hub_phase`, and `detail` on failure. `completed` means the whole job succeeded, including local cleanup. The trailer's separate D1 readiness flag can become true earlier. |
+| `GET /v1/build_webp/jobs/<trailer-slug>` | Shows `status`, the current `hub_phase`, and `detail` on failure. `completed` means the whole job succeeded, including local cleanup. Media readiness and publication can become true earlier. |
 
 POST responses summarize accepted work, including `pending_upload` and
-`pending_cleanup`. Repeating `clean_images` after a standalone cleanup
+`pending_cleanup`. If media is ready before bilingual content, finish the
+content and repeat the batch (`FINALIZATION_PENDING_CONTENT` on the Hub job).
+Repeating `clean_images` after a standalone cleanup
 succeeds returns `completed_cleanup` without starting a new job. Use
 `?force=true` to clean again if new local leftovers were added. Repeat the
 same POST after fixing a failed job. Connect retries unacknowledged
@@ -1377,6 +1375,33 @@ The polling routes are retained for cutover rollback. For rollback, pause
 new jobs and drain Hub work where possible before removing `HUB_URL` or
 rolling back the Worker. Resume the legacy runner from its previous checkout
 only after Hub is stopped. Migration `0023` is additive and can stay applied.
+
+### Media readiness rollout
+
+1. For an approved release, pause Drama writes and media submissions. Drain
+   running jobs and callbacks, record the current `overview.json` membership,
+   and take a private D1 export and Time Travel bookmark. Confirm `0029` is
+   the only pending migration for this release. It adds `is_published` and
+   resets old local base PNG flags for independent verification by Hub.
+2. Apply `0029`, deploy the checked Connect Worker from `main`, then deploy
+   the matching Hub from `main`. Verify health and authenticated REST and
+   Wondergate discovery before resuming media work. Connect accepts the older
+   Hub callback format during the cutover.
+3. Run the approved production batch `POST /v1/build_webp/start?reconcile=true`
+   to recheck active trailers, including those with existing R2 media. Wait
+   for Hub callbacks and review job details. Regenerate the overview through
+   `POST /v1/drama/overview` to finish the publication backfill, including if
+   there are no jobs to publish. Compare the resulting membership with the
+   recorded overview and verify D1 flags, planned dates, and representative
+   public Drama pages before proceeding.
+4. Once reconciliation passes, promote the tested `0030` SQL file from
+   `migrations/after-reconciliation/` to `migrations/` in a follow-up release
+   and update test discovery to use the promoted location. Review the pending
+   migration and take a new recovery bookmark before applying it. This removes
+   the legacy date and generation marker columns while preserving historical
+   audit entries. Worker versions predating the cutover require the old
+   columns; after this step, rolling back to those versions also requires
+   restoring schema compatibility.
 
 ## Drama Pages
 

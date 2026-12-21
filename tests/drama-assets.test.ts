@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { buildDramaMedia } from "../src/lib/drama-media";
+import { buildDramaMedia, dramaImageEntries } from "../src/lib/drama-media";
 import { contentPayload, createContentParent } from "./drama-content-helpers";
 import { api, jsonBody } from "./helpers";
 
@@ -19,24 +19,23 @@ it("verifies image variants and video independently and clears readiness on miss
   const { image, video } = buildDramaMedia(id, directory);
   const videoKey = video.vdo.short[0].src.slice("/assets/".length);
   const socialKey = image.image.desktop[0].open_graph.src.slice("/assets/".length);
-  await assetBucket.put(videoKey, "video");
+  await assetBucket.put(videoKey, "video", { httpMetadata: { contentType: "video/mp4" } });
   expect(await (await refresh()).json()).toMatchObject({
     data: { is_asset_image: false, is_asset_video: true, video: { status: "ready" } },
   });
-  for (const entry of Object.values(image.image).flat()) {
-    for (const src of [entry.src, entry.mobile.src, entry.desktop.src, entry.thumbnail.src,
-      ...("open_graph" in entry ? [entry.open_graph.src] : [])]) {
-      const key = src.slice("/assets/".length);
-      if (key !== socialKey) await assetBucket.put(key, "image");
+  for (const { variants } of dramaImageEntries(image)) {
+    for (const { variant } of variants) {
+      const key = variant.src.slice("/assets/".length);
+      if (key !== socialKey) await assetBucket.put(key, "image", { httpMetadata: { contentType: "image/webp" } });
     }
   }
   expect(await (await refresh()).json()).toMatchObject({
     data: { image: { status: "assets_missing", missing: [`/assets/${socialKey}`] } },
   });
-  await assetBucket.put(socialKey, "social image");
+  await assetBucket.put(socialKey, "social image", { httpMetadata: { contentType: "image/png" } });
   expect(await (await refresh()).json()).toMatchObject({ data: { is_asset_image: true, is_asset_video: true } });
   expect(await (await api(item)).json()).toMatchObject({ data: {
-    drama_trailer: { is_asset_image: true, is_asset_video: true }, meta: { version: 1 },
+    drama_trailer: { is_asset_image: true, is_asset_video: true, is_published: false }, meta: { version: 1 },
   } });
 
   await contentBucket.put(`${directory}/image.json`, "{}");

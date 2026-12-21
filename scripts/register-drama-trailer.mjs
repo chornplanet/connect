@@ -22,7 +22,6 @@ async function register() {
   const trailer = {
     ...input,
     parent_id: input.parent_id ?? input.drama_trailer_id,
-    publish_date: input.publish_date ?? null,
     publish_plan_date: input.publish_plan_date ?? null,
   };
   const collection = "/v1/drama/trailers";
@@ -49,7 +48,7 @@ async function register() {
   }
   const {
     id: assignedId, data_path, category, sub_category, ep, is_cdn_data, is_asset_image,
-    is_asset_video, is_base_png, is_created_webp_open_graph, ...stored
+    is_asset_video, is_base_png, is_published, ...stored
   } = result.data.drama_trailer;
   const prefix = `/drama/life-story-${trailer.year + 543}/${trailer.drama_trailer_id}`;
   if (!Number.isSafeInteger(assignedId) || assignedId < 1 ||

@@ -15,7 +15,7 @@ type Operation = "create" | "update" | "delete" | "restore";
 export type DramaTrailerDataPath = { th: string; en: string; story: string; image: string; video: string };
 type Trailer = DramaTrailer & { id: number; data_path: DramaTrailerDataPath; category: string; sub_category: string };
 type JsonField = "original_news_source" | "people_id" | "lead_character_role" | "genre" | "storyboard" | "soundtrack" | "data_path";
-type Readiness = "is_cdn_data" | "is_asset_image" | "is_asset_video" | "is_base_png" | "is_created_webp_open_graph";
+type Readiness = "is_cdn_data" | "is_asset_image" | "is_asset_video" | "is_base_png" | "is_published";
 type Row = Omit<Trailer, JsonField> & Record<JsonField, string> & Record<Readiness, number> & {
   version: number;
   created_at: string;
@@ -31,8 +31,8 @@ export const dramaTrailerTaxonomyScope = `FROM drama_trailers AS t
 const selected = `t.id, t.drama_trailer_id, t.parent_id, t.ep, t.title_th, t.title_en, t.year, t.month, t.original_news_source,
   t.content_id, t.sub_category_id, c.short AS category, s.sub_category, t.genre, t.inspiration, t.plot, t.storyboard, t.concluding_remarks,
   t.soundtrack, t.status, t.is_cdn_data,
-  t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_created_webp_open_graph,
-  t.version, t.created_at, t.updated_at, t.deleted_at, t.search_key, t.publish_date, t.publish_plan_date,
+  t.is_asset_image, t.is_asset_video, t.is_base_png, t.is_published,
+  t.version, t.created_at, t.updated_at, t.deleted_at, t.search_key, t.publish_plan_date,
   (SELECT json_group_array(people_id ORDER BY position) FROM drama_trailer_people
    WHERE drama_trailer_id = t.drama_trailer_id) AS people_id, t.lead_character_role, t.data_path`;
 
@@ -52,7 +52,7 @@ function fromRow(row: Row) {
       is_asset_image: Boolean(row.is_asset_image),
       is_asset_video: Boolean(row.is_asset_video),
       is_base_png: Boolean(row.is_base_png),
-      is_created_webp_open_graph: Boolean(row.is_created_webp_open_graph),
+      is_published: Boolean(row.is_published),
     },
     meta: { version, created_at, updated_at, deleted_at },
   };
@@ -244,7 +244,7 @@ export async function changeDramaTrailer(
 
   const { id: _id, data_path: _dataPath, category, sub_category, is_cdn_data: _cdnData,
     is_asset_image: _imageReady, is_asset_video: _videoReady,
-    is_base_png: _basePng, is_created_webp_open_graph: _webpReady, ep: previousEpisode, ...current } = previous;
+    is_base_png: _basePng, is_published: _published, ep: previousEpisode, ...current } = previous;
   const merged = dramaTrailerInput.safeParse(operation === "update" ? { ...current, ...change.patch } : current);
   if (!merged.success) {
     throw new ApiError(400, "VALIDATION_ERROR", "Trailer validation failed.", zodErrorDetails(merged.error));
@@ -269,12 +269,12 @@ export async function changeDramaTrailer(
     const stored = columns(next, row.search_key);
     const assignments = Object.keys(stored).map((field) => `${field} = ?`).join(", ");
     const readiness = next.year === current.year ? "" :
-      ", is_asset_image = 0, is_asset_video = 0, is_base_png = 0, is_created_webp_open_graph = 0";
+      ", is_cdn_data = 0, is_asset_image = 0, is_asset_video = 0, is_base_png = 0, is_published = 0";
     statements.push(db.prepare(`UPDATE drama_trailers SET ${assignments}${readiness}, updated_at = ?, version = version + 1
       WHERE ${activeGuard}`).bind(...Object.values(stored), now, id, expectedVersion));
   } else {
     statements.push(db.prepare(`UPDATE drama_trailers SET deleted_at = ?, updated_at = ?, version = version + 1,
-        is_cdn_data = 0, is_asset_image = 0, is_asset_video = 0
+        is_cdn_data = 0, is_asset_image = 0, is_asset_video = 0, is_base_png = 0, is_published = 0
         WHERE drama_trailer_id = ? AND version = ?
         AND deleted_at IS ${operation === "restore" ? "NOT " : ""}NULL`)
       .bind(operation === "delete" ? now : null, now, id, expectedVersion));
@@ -285,7 +285,12 @@ export async function changeDramaTrailer(
     : ["deleted_at"];
   statements.push(audit(db, operation, next, now, {
     ...current, category, sub_category, ep: previousEpisode, id: _id, data_path: _dataPath,
-  }, changedFields), selectTrailer(db, id));
+  }, changedFields));
+  if (operation !== "update" || next.year !== current.year) {
+    statements.push(db.prepare(`DELETE FROM drama_webp_jobs WHERE drama_trailer_id = ? AND changes() = 1`)
+      .bind(id));
+  }
+  statements.push(selectTrailer(db, id));
 
   try {
     const results = await db.batch<Row>(statements);

@@ -13,6 +13,8 @@ import { changeDramaPage } from "./drama-page.service";
 import { changeDramaTrailer, getDramaTrailer } from "./drama-trailer.service";
 import { refreshDramaAssets } from "./drama-asset.service";
 import { cleanDramaBaseImages, verifyDramaWebp } from "./drama-webp.service";
+import { regenerateDramaOverview } from "./drama-overview.service";
+import { activeHubJob, advanceHubJob, type HubPhase } from "./drama-webp-jobs";
 
 type TrailerChange = Parameters<typeof changeDramaTrailer>[3];
 type WriteResult<T> = { ok: true; data: T } |
@@ -52,6 +54,29 @@ export class DramaWrites extends DurableObject<AppEnv> {
 
   verifyWebp(id: string, preflightYear?: number) {
     return this.run(() => verifyDramaWebp(this.env, id, preflightYear));
+  }
+
+  regenerateOverview() {
+    return this.run(() => regenerateDramaOverview(this.env));
+  }
+
+  reportHubJob(id: string, jobId: string, phase: HubPhase, error: string | null, basePng?: boolean | null) {
+    return this.run(async () => {
+      const job = await activeHubJob(this.env.DB, id, jobId, phase);
+      if (!job) return false;
+      let detail = error;
+      if (phase === "build") {
+        const result = await verifyDramaWebp(this.env, id, job.year, basePng);
+        detail = result.status === "completed" ? (basePng == null ? error : null)
+          : result.status === "pending_content" ? "FINALIZATION_PENDING_CONTENT"
+          : error ?? result.error?.code ?? `FINALIZATION_${result.status.toUpperCase()}`;
+      } else if (!detail && phase === "standalone_cleanup") {
+        const result = await cleanDramaBaseImages(this.env, id, job.year);
+        detail = result.error?.code ?? null;
+      }
+      await advanceHubJob(this.env.DB, job, detail);
+      return phase === "build" && detail === null;
+    });
   }
 
   cleanBaseImages(id: string, expectedYear?: number) {
@@ -104,6 +129,13 @@ export function dramaPageWriter(env: AppEnv, id: string) {
     throw new ApiError(503, "DRAMA_PAGE_STORAGE_UNAVAILABLE", "Drama write coordination is not configured.");
   }
   return env.DRAMA_WRITES.getByName(`page:${id}`);
+}
+
+export function dramaOverviewWriter(env: AppEnv) {
+  if (!env.DRAMA_WRITES) {
+    throw new ApiError(503, "DRAMA_OVERVIEW_STORAGE_UNAVAILABLE", "Drama overview coordination is not configured.");
+  }
+  return env.DRAMA_WRITES.getByName("drama:overview");
 }
 
 export async function unwrapDramaWrite<T>(result: Promise<WriteResult<T>>) {

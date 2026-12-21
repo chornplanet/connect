@@ -1,5 +1,5 @@
 import { ApiError, zodErrorDetails } from "../lib/errors";
-import { buildDramaMedia, preserveGeneratedVariants, readDramaImageManifest } from "../lib/drama-media";
+import { buildDramaMedia, dramaImageEntries, preserveGeneratedVariants, readDramaImageManifest } from "../lib/drama-media";
 import { formatDramaStoryText, formatMusicTemplate } from "../lib/drama-story-text";
 import { MAX_BODY_BYTES, nowIso } from "../lib/http";
 import {
@@ -344,20 +344,25 @@ async function syncCdnData(env: Store, parent: ParentLifecycle, story?: DramaSto
   async function save(kind: "image" | "video"): Promise<DramaAssetWriteResult> {
     const object_key = siblingKey(parent, kind);
     try {
-      let generationComplete = false;
+      let sameBasePaths = false;
       if (kind === "image") {
         const current = await storage.get(object_key);
         const previous = current && await readDramaImageManifest(current, id);
-        generationComplete = preserveGeneratedVariants(media.image, previous?.manifest);
+        preserveGeneratedVariants(media.image, previous?.manifest);
+        if (previous) {
+          const sources = [...dramaImageEntries(previous.manifest)].map(({ image }) => image.src);
+          sameBasePaths = [...dramaImageEntries(media.image)].every(({ image }, index) => image.src === sources[index]);
+        }
       }
       const saved = await saveDerivedDramaObject(storage, object_key, serialize(media[kind]), { contentType }, async () => {
         if (kind === "image") {
           await env.DB.prepare(`UPDATE drama_trailers
-            SET is_asset_image = 0, is_created_webp_open_graph = CASE WHEN ? THEN is_created_webp_open_graph ELSE 0 END
-            WHERE drama_trailer_id = ? AND (is_asset_image = 1 OR (is_created_webp_open_graph = 1 AND NOT ?))`)
-            .bind(Number(generationComplete), id, Number(generationComplete)).run();
+            SET is_asset_image = 0, is_published = 0, is_base_png = CASE WHEN ? THEN is_base_png ELSE 0 END
+            WHERE drama_trailer_id = ? AND (is_asset_image = 1 OR is_published = 1 OR (is_base_png = 1 AND NOT ?))`)
+            .bind(Number(sameBasePaths), id, Number(sameBasePaths)).run();
         } else {
-          await env.DB.prepare("UPDATE drama_trailers SET is_asset_video = 0 WHERE drama_trailer_id = ? AND is_asset_video = 1")
+          await env.DB.prepare(`UPDATE drama_trailers SET is_asset_video = 0, is_published = 0
+            WHERE drama_trailer_id = ? AND (is_asset_video = 1 OR is_published = 1)`)
             .bind(id).run();
         }
       });
@@ -393,7 +398,12 @@ async function syncCdnData(env: Store, parent: ParentLifecycle, story?: DramaSto
 
 async function afterContentWrite(env: Store, parent: Parent, saved: ContentRecord) {
   const story_text = saved.drama_content.language === "th" ? await syncDramaStoryText(env, parent, saved) : undefined;
-  return { ...saved, ...(story_text && { story_text }), ...await syncCdnData(env, parent, story_text, saved) };
+  const readiness = await syncCdnData(env, parent, story_text, saved);
+  if (!readiness.is_cdn_data) {
+    await env.DB.prepare(`UPDATE drama_trailers SET is_cdn_data = 0, is_published = 0
+      WHERE drama_trailer_id = ? AND (is_cdn_data = 1 OR is_published = 1)`).bind(parent.drama_trailer_id).run();
+  }
+  return { ...saved, ...(story_text && { story_text }), ...readiness };
 }
 
 export async function syncDramaTrailerContentLifecycle(env: Store, parent: ParentLifecycle) {
