@@ -1394,14 +1394,11 @@ only after Hub is stopped. Migration `0023` is additive and can stay applied.
    there are no jobs to publish. Compare the resulting membership with the
    recorded overview and verify D1 flags, planned dates, and representative
    public Drama pages before proceeding.
-4. Once reconciliation passes, promote the tested `0030` SQL file from
-   `migrations/after-reconciliation/` to `migrations/` in a follow-up release
-   and update test discovery to use the promoted location. Review the pending
-   migration and take a new recovery bookmark before applying it. This removes
-   the legacy date and generation marker columns while preserving historical
-   audit entries. Worker versions predating the cutover require the old
-   columns; after this step, rolling back to those versions also requires
-   restoring schema compatibility.
+4. Apply `0030` in a follow-up release after reconciliation passes. Confirm it
+   is the only pending migration and take a new recovery bookmark first. This
+   removes the legacy date and generation marker columns while preserving
+   historical audit entries. Rolling back to a Worker version predating the
+   cutover also requires restoring schema compatibility.
 
 ## Drama Pages
 
