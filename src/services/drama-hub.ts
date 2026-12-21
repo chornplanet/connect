@@ -4,7 +4,7 @@ import { ApiError } from "../lib/errors";
 import { parseJsonBody } from "../lib/http";
 import { dramaTrailerIdSchema } from "../schemas/drama-trailer.schema";
 import type { AppContext, AppEnv } from "../types/env";
-import { activeHubJob, advanceHubJob, dueHubJobs, recordHubDispatch, reserveHubDispatch } from "./drama-webp-jobs";
+import { dueHubJobs, recordHubDispatch, reserveHubDispatch } from "./drama-webp-jobs";
 import { dramaWriter, unwrapDramaWrite } from "./drama-writes";
 
 export const dramaHubCallbacks = new Hono<AppContext>();
@@ -14,6 +14,11 @@ const hubResult = z.strictObject({
   drama_trailer_id: dramaTrailerIdSchema,
   phase: z.enum(["build", "cleanup", "standalone_cleanup"]),
   error: z.enum(["BUILD_LOCAL_FAILED", "CLEAN_LOCAL_FAILED", "LOCAL_MOUNT_UNAVAILABLE"]).nullable(),
+  readiness: z.strictObject({
+    is_base_png: z.boolean().nullable(),
+    is_asset_image: z.boolean(),
+    is_asset_video: z.boolean(),
+  }).optional(),
 });
 
 export function requireHubConfig(env: AppEnv) {
@@ -83,19 +88,8 @@ dramaHubCallbacks.post("/internal/build_webp/result", async (c) => {
   if (!crypto.subtle.timingSafeEqual(actual, expected)) {
     throw new ApiError(401, "UNAUTHORIZED", "Invalid Hub credentials.");
   }
-  const { drama_trailer_id: id, job_id: jobId, phase, error } = await parseJsonBody(c, hubResult);
-  const job = await activeHubJob(env.DB, id, jobId, phase);
-  if (!job) return c.body(null, 204);
-  let detail: string | null = error;
-  if (!detail && phase === "build") {
-    const result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id, job.year));
-    if (!result.is_created_webp_open_graph) detail = result.error?.code ?? `FINALIZATION_${result.status.toUpperCase()}`;
-  }
-  if (!detail && phase === "standalone_cleanup") {
-    const result = await unwrapDramaWrite(dramaWriter(env, id).cleanBaseImages(id, job.year));
-    detail = result.error?.code ?? null;
-  }
-  await advanceHubJob(env.DB, job, detail);
-  if (phase === "build" && detail === null) scheduleHubDispatch(c);
+  const { drama_trailer_id: id, job_id: jobId, phase, error, readiness } = await parseJsonBody(c, hubResult);
+  const cleanup = await unwrapDramaWrite(dramaWriter(env, id).reportHubJob(id, jobId, phase, error, readiness?.is_base_png));
+  if (cleanup) scheduleHubDispatch(c);
   return c.body(null, 204);
 });

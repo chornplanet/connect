@@ -8,7 +8,7 @@ import {
 } from "../services/drama-webp.service";
 import { dramaWriter, unwrapDramaWrite } from "../services/drama-writes";
 import {
-  claimWebpJob, finishWebpJob, getWebpLease, queueHubJob, queueWebpJob, readWebpJob, retryHubCleanup,
+  claimWebpJob, finishWebpJob, getWebpLease, queueHubJob, queueWebpJob, readWebpJob, recordManualWebpResult, retryHubCleanup,
 } from "../services/drama-webp-jobs";
 import { requireHubConfig, scheduleHubDispatch } from "../services/drama-hub";
 import type { AppContext, AppEnv } from "../types/env";
@@ -29,22 +29,26 @@ async function start(c: Context<AppContext>) {
   requireWebpStorage(env);
   if (env.HUB_URL) requireHubConfig(env);
   const { trailer } = parseParams(c, trailerParams);
-  const eligible = await eligibleWebpTrailers(env.DB, trailer);
+  const reconcile = c.req.query("reconcile") === "true";
+  if (reconcile && !env.HUB_URL) throw new ApiError(503, "WEBP_HUB_UNAVAILABLE", "Media reconciliation requires Hub.");
+  const eligible = await eligibleWebpTrailers(env.DB, trailer, reconcile);
   const results: WebpResult[] = [];
-  for (const { drama_trailer_id: id, year, is_base_png } of eligible) {
+  for (const row of eligible) {
+    const { drama_trailer_id: id, year } = row;
     let result: WebpResult;
     try {
-      if (is_base_png && !env.HUB_URL) {
-        result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id));
-      } else {
-        const directory = `drama/life-story-${year + 543}/${id}`;
-        const manifests = await Promise.all(["image", "video"].map((kind) =>
-          env.DRAMA_CONTENT_BUCKET!.head(`${directory}/${kind}.json`)));
-        if (manifests.some((object) => !object?.size || object.customMetadata?.deleted_at)) {
-          if (!is_base_png) continue;
-          throw new Error("Missing media manifest");
+      const directory = `drama/life-story-${year + 543}/${id}`;
+      const manifests = await Promise.all(["image", "video"].map((kind) =>
+        env.DRAMA_CONTENT_BUCKET!.head(`${directory}/${kind}.json`)));
+      if (manifests.every((object) => !object?.size || object.customMetadata?.deleted_at) &&
+          !row.is_base_png && !row.is_asset_image && !row.is_asset_video) continue;
+      if (!env.HUB_URL) {
+        result = await unwrapDramaWrite(dramaWriter(env, id).verifyWebp(id, year));
+        if (result.status === "completed" || result.error?.code === "CLEAN_IMAGES_FAILED") {
+          await recordManualWebpResult(env.DB, id, year, result.error?.code ?? null);
         }
-        result = { ...webpResult(id), status: "pending_upload" };
+      } else {
+        result = { ...webpResult(id, row), status: "pending_upload" };
       }
       if (result.status === "pending_upload") {
         const job = env.HUB_URL ? await queueHubJob(env.DB, id, year, "build") : await queueWebpJob(env.DB, id, year);
@@ -52,7 +56,7 @@ async function start(c: Context<AppContext>) {
       }
     } catch {
       result = {
-        ...webpResult(id), status: "failed",
+        ...webpResult(id, row), status: "failed",
         error: { code: "BUILD_WEBP_FAILED", message: "Uploaded media could not be finalized. Retry to resume." },
       };
     }
@@ -65,9 +69,12 @@ async function start(c: Context<AppContext>) {
     results.push(result);
   }
   if (env.HUB_URL) {
-    for (const { drama_trailer_id: id, year } of await retryHubCleanup(env.DB, trailer)) {
+    const submitted = new Set(results.map(({ drama_trailer_id }) => drama_trailer_id));
+    for (const row of await retryHubCleanup(env.DB, trailer)) {
+      const { drama_trailer_id: id, year } = row;
+      if (submitted.has(id)) continue;
       const job = await queueHubJob(env.DB, id, year, "cleanup");
-      results.push({ ...webpResult(id), status: "pending_cleanup", is_created_webp_open_graph: true, job_status: job?.status });
+      results.push({ ...webpResult(id, row), status: "pending_cleanup", job_status: job?.status });
     }
     if (results.length) scheduleHubDispatch(c);
   }
@@ -76,6 +83,7 @@ async function start(c: Context<AppContext>) {
       eligible: results.length,
       completed: results.filter(({ status }) => status === "completed").length,
       pending_upload: results.filter(({ status }) => status === "pending_upload").length,
+      pending_content: results.filter(({ status }) => status === "pending_content").length,
       ...(env.HUB_URL && { pending_cleanup: results.filter(({ status }) => status === "pending_cleanup").length }),
       failed: results.filter(({ status }) => status === "failed").length,
       results,
@@ -92,13 +100,12 @@ async function reportJob(c: Context<AppContext>) {
   const lostLease = () => new ApiError(409, "WEBP_JOB_LEASE_EXPIRED", "This WebP job is no longer assigned to this runner.");
   if (!job) throw lostLease();
   let failure = detail ?? null;
-  if (failure === null) {
-    try {
-      const result = await unwrapDramaWrite(dramaWriter(env, trailer).verifyWebp(trailer, job.year));
-      if (!result.is_created_webp_open_graph) failure = result.error?.code ?? `FINALIZATION_${result.status.toUpperCase()}`;
-    } catch {
-      failure = "BUILD_WEBP_FAILED";
-    }
+  try {
+    const result = await unwrapDramaWrite(dramaWriter(env, trailer).verifyWebp(trailer, job.year));
+    failure = result.status === "completed" ? null
+      : failure ?? result.error?.code ?? `FINALIZATION_${result.status.toUpperCase()}`;
+  } catch {
+    failure = "BUILD_WEBP_FAILED";
   }
   const saved = await finishWebpJob(env.DB, trailer, lease, failure);
   if (!saved) throw lostLease();

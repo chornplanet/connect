@@ -1076,7 +1076,7 @@ describe("Wondergate Drama Trailers", () => {
     expect(result.result.structuredContent).toEqual(await (await api(`/v1/drama/trailers/${drama_trailer_id}`)).json());
     expect(result.result.structuredContent.data.drama_trailer).toMatchObject({
       content_id: "life", sub_category_id: "disaster-and-recovery", category: "Life",
-      sub_category: "Disaster & Recovery", publish_date: null, publish_plan_date: null,
+      sub_category: "Disaster & Recovery", publish_plan_date: null, is_published: false,
     });
     const listed = await responseBody(await send("tools/call", {
       name: "list_drama_trailers",
@@ -1085,11 +1085,11 @@ describe("Wondergate Drama Trailers", () => {
     expect(listed.result.structuredContent.data).toContainEqual(result.result.structuredContent.data);
     const updated = await responseBody(await send("tools/call", {
       name: "update_drama_trailer", arguments: { drama_trailer_id, version: 1, patch: {
-        publish_date: "2026-12-20", publish_plan_date: "2026-12-19",
+        publish_plan_date: "2026-12-19",
       } },
     }, grant.headers));
     expect(updated.result.structuredContent).toMatchObject({
-      data: { drama_trailer: { publish_date: "2026-12-20", publish_plan_date: "2026-12-19" }, meta: { version: 2 } },
+      data: { drama_trailer: { is_published: false, publish_plan_date: "2026-12-19" }, meta: { version: 2 } },
     });
     const planned = await responseBody(await send("tools/call", {
       name: "list_drama_trailers", arguments: {

@@ -276,10 +276,10 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     false, dramaDuplicateResult);
   dramaTrailer("get_drama_trailer_statistics", "Count Drama Trailers by period, Content Plan taxonomy (IDs and labels), and status.",
     z.strictObject({}), async () => ({ data: await getDramaTrailerStatistics(db) }), false, dramaStatisticsResult);
-  dramaTrailer("create_drama_trailer", "Create a Drama Trailer with existing Drama cast and matching active content_id and sub_category_id. Omit publish_date and publish_plan_date or send null when unset. Omit parent_id, send null, or send the trailer's own ID for a root with ep 1.",
+  dramaTrailer("create_drama_trailer", "Create a Drama Trailer with existing Drama cast and matching active content_id and sub_category_id. Omit publish_plan_date or send null when unset. Omit parent_id, send null, or send the trailer's own ID for a root with ep 1.",
     z.strictObject({ drama_trailer: dramaTrailerInput }),
     async ({ drama_trailer }) => ({ data: await createDramaTrailer(db, drama_trailer) }), true, dramaResult);
-  dramaTrailer("update_drama_trailer", "Use the current version. Set taxonomy with content_id and sub_category_id; labels are read-only. Set publish_date or publish_plan_date to a calendar date, omit to preserve, or send null to clear. parent_id and ep cannot be changed.",
+  dramaTrailer("update_drama_trailer", "Use the current version. Set taxonomy with content_id and sub_category_id; labels and publication readiness are read-only. Set publish_plan_date to a calendar date, omit to preserve, or send null to clear. parent_id and ep cannot be changed.",
     dramaVersion.extend({ patch: dramaTrailerPatch }), async ({ drama_trailer_id, version, patch }) => ({
       data: await unwrapDramaWrite(dramaWriter(env, drama_trailer_id).changeTrailer(drama_trailer_id, version, { operation: "update", patch })),
     }), true, dramaResult);

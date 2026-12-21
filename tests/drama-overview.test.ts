@@ -56,6 +56,9 @@ describe("Drama overview regeneration", () => {
     expect(saved?.httpMetadata?.contentType).toBe("application/json; charset=utf-8");
     expect(await saved?.text()).toBe(`${JSON.stringify(document, null, 2)}\n`);
     expect(await response.json()).toEqual({ data: { document, meta: { object_key: key, etag: saved?.etag } } });
+    const published = async () => (await env.DB.prepare(`SELECT drama_trailer_id FROM drama_trailers
+      WHERE is_published = 1 ORDER BY id`).all()).results.map(({ drama_trailer_id }) => drama_trailer_id);
+    expect(await published()).toEqual(activeIds);
     await env.DB.prepare("UPDATE drama_trailers SET is_cdn_data = 0 WHERE year = 2026").run();
     for (const id of ["next-year", "deleted-only-year"]) {
       expect((await createContentParent(id)).status).toBe(201);
@@ -64,6 +67,7 @@ describe("Drama overview regeneration", () => {
     await env.DB.prepare(`UPDATE drama_trailers SET year = 2025, deleted_at = '2026-12-15T00:00:00Z'
       WHERE drama_trailer_id = 'deleted-only-year'`).run();
     expect((await api(endpoint, post)).status).toBe(200);
+    expect(await published()).toEqual([]);
     expect(await (await bucket.get(key))?.json()).toEqual({
       ...hub,
       years: [2570, 2569].map((year) => ({

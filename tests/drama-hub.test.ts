@@ -42,6 +42,7 @@ it("dispatches build and cleanup, ignores repeated callbacks, and retries failed
 
   expect((await createContentParent(id)).status).toBe(201);
   expect((await api("/v1/drama/contents/th", jsonBody(contentPayload(id)))).status).toBe(201);
+  expect((await api("/v1/drama/contents/en", jsonBody(contentPayload(id, "en")))).status).toBe(201);
   const { image, video } = buildDramaMedia(id, directory);
   for (const { variants } of dramaImageEntries(image)) {
     for (const { name, variant } of variants) {
@@ -50,23 +51,37 @@ it("dispatches build and cleanup, ignores repeated callbacks, and retries failed
       });
     }
   }
-  await env.DRAMA_ASSET_BUCKET!.put(video.vdo.short[0].src.slice("/assets/".length), "intro", {
-    httpMetadata: { contentType: "video/mp4" },
-  });
+  const trailer = async () => (await api(`/v1/drama/trailers/${id}`)).json();
 
   vi.stubGlobal("fetch", fetchHub);
   try {
     const report = (job: { phase: string }, error: string | null = null, token = config.HUB_CALLBACK_TOKEN) =>
-      post("/internal/build_webp/result", token, { ...job, error });
+      post("/internal/build_webp/result", token, { ...job, error, ...(job.phase === "build" && {
+        readiness: { is_base_png: true, is_asset_image: true, is_asset_video: error === null },
+      }) });
 
     expect(await (await post(`${endpoint}/start/${id}`)).json()).toMatchObject({
       data: { results: [{ status: "pending_upload", job_status: "running" }] },
     });
+    const partial = dispatched("local_start", "build");
+    expect((await report(partial, "BUILD_LOCAL_FAILED")).status).toBe(204);
+    expect(await trailer()).toMatchObject({
+      data: { drama_trailer: { is_base_png: true, is_asset_image: true, is_asset_video: false, is_published: false } },
+    });
+    expect(await env.DRAMA_CONTENT_BUCKET!.head("drama/overview.json")).toBeNull();
+    await env.DRAMA_ASSET_BUCKET!.put(video.vdo.short[0].src.slice("/assets/".length), "intro", {
+      httpMetadata: { contentType: "video/mp4" },
+    });
+    expect((await post(`${endpoint}/start/${id}`)).status).toBe(200);
     const build = dispatched("local_start", "build");
+    expect(build.job_id).not.toBe(partial.job_id);
     expect((await report(build, null, config.HUB_JOB_TOKEN)).status).toBe(401);
     expect((await report(build)).status).toBe(204);
     expect((await report(build)).status).toBe(204);
     expect(await status()).toMatchObject({ status: "running", hub_phase: "cleanup" });
+    expect(await trailer()).toMatchObject({
+      data: { drama_trailer: { is_base_png: true, is_asset_image: true, is_asset_video: true, is_published: true } },
+    });
 
     const cleanup = dispatched("local_clean_images", "cleanup");
     await env.DB.prepare("UPDATE drama_webp_jobs SET hub_dispatch_at = 0 WHERE drama_trailer_id = ?").bind(id).run();
@@ -84,6 +99,11 @@ it("dispatches build and cleanup, ignores repeated callbacks, and retries failed
     expect(await status()).toMatchObject({ status: "running", hub_phase: "cleanup" });
     expect((await report(retry)).status).toBe(204);
     expect(await status()).toMatchObject({ status: "completed" });
+    expect(await (await post(`${endpoint}/start?reconcile=true`)).json()).toMatchObject({
+      data: { results: [{ drama_trailer_id: id, is_published: true, job_status: "running" }] },
+    });
+    expect((await report(dispatched("local_start", "build"))).status).toBe(204);
+    expect((await report(dispatched("local_clean_images", "cleanup"))).status).toBe(204);
 
     expect(await (await post(`${endpoint}/clean_images/${id}`)).json()).toMatchObject({ data: { pending_cleanup: 1 } });
     const standalone = dispatched("local_clean_images", "standalone_cleanup");

@@ -47,8 +47,7 @@ const taxonomy = {
   content_id: contentSubcategoryId.shape.content_id.describe("ID of an active Content Plan category."),
   sub_category_id: contentSubcategoryId.shape.sub_category_id.describe("ID of an active subcategory under content_id."),
 };
-const publishDate = z.iso.date().nullable().describe("Trailer publication date (YYYY-MM-DD), separate from the source news date.");
-const publishPlanDate = z.iso.date().nullable().describe("Planned publication date (YYYY-MM-DD), independent of publish_date. Multiple trailers may share a date.");
+const publishPlanDate = z.iso.date().nullable().describe("Editorial publication plan date (YYYY-MM-DD). Multiple trailers may share a date. Setting it does not publish the trailer.");
 
 const fields = z.strictObject({
   title_th: title,
@@ -62,7 +61,6 @@ const fields = z.strictObject({
   lead_character_role: z.strictObject({ th: roleLabel, en: roleLabel })
     .describe("Thai and English role or occupation of people_id[0] in this story, independent of the Population role."),
   ...taxonomy,
-  publish_date: publishDate,
   publish_plan_date: publishPlanDate,
   genre: z.array(label),
   inspiration: prose,
@@ -85,14 +83,12 @@ export const dramaTrailerIdInput = z.strictObject({ drama_trailer_id: dramaTrail
 export const dramaTrailerInput = fields.extend({
   ...dramaTrailerIdInput.shape,
   parent_id: parentId.default(null),
-  publish_date: publishDate.default(null),
   publish_plan_date: publishPlanDate.default(null),
 }).refine(({ storyboard, soundtrack }) => soundtrack.matching_lyrics.every(({ image_numbers }) =>
   image_numbers.every((number) => number <= storyboard.length)), {
   path: ["soundtrack", "matching_lyrics"], message: "Every lyric image number must refer to a storyboard scene",
 });
 export const dramaTrailerPatch = fields.partial().extend({
-  publish_date: publishDate.optional().describe("Set a trailer publication date (YYYY-MM-DD), send null to clear, or omit to preserve it."),
   publish_plan_date: publishPlanDate.optional().describe("Set a planned publication date (YYYY-MM-DD), send null to clear, or omit to preserve it."),
 }).refine((value) => Object.keys(value).length > 0, "At least one field is required")
   .describe("Supply at least one field. Supplied nested objects and arrays replace their stored values. parent_id and ep are immutable.");
@@ -110,10 +106,10 @@ export const dramaTrailerRecord = z.strictObject({
     data_path: z.strictObject({ th: z.string(), en: z.string(), story: z.string(), image: z.string(), video: z.string() })
       .describe("Read-only R2 destinations based on the trailer year plus 543."),
     is_cdn_data: z.boolean().describe("Read-only readiness for both language documents and all three derived objects."),
-    is_asset_image: z.boolean().describe("Read-only readiness for all manifest image sources."),
-    is_asset_video: z.boolean().describe("Read-only readiness for all manifest video sources."),
-    is_base_png: z.boolean().describe("Read-only indication that the base PNGs are ready for image generation."),
-    is_created_webp_open_graph: z.boolean().describe("Read-only indication that all WebP and Open Graph variants were verified."),
+    is_asset_image: z.boolean().describe("Read-only: all WebP and Open Graph variants are verified in the asset bucket."),
+    is_asset_video: z.boolean().describe("Read-only: the manifest intro MP4 is verified in the asset bucket."),
+    is_base_png: z.boolean().describe("Read-only: Hub verified all local manifest-listed base PNGs across desktop, square, and verticals."),
+    is_published: z.boolean().describe("Read-only: the media-ready trailer was included in the saved Drama overview."),
   }),
   meta: z.strictObject({
     version: z.number().int().positive(),

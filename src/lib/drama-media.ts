@@ -79,15 +79,12 @@ export function preserveGeneratedVariants(next: DramaImageManifest, previous?: D
       }
     }
   }
-  let complete = true;
   for (const { image, variants } of dramaImageEntries(next)) {
     if (removed.has(image.src)) image.is_remove = true;
     for (const { variant } of variants) {
       if (verified.get(variant.src) === image.src) variant.is_generated = true;
-      else complete = false;
     }
   }
-  return complete;
 }
 
 export function buildDramaMedia(id: string, directory: string) {

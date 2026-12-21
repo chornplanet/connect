@@ -15,9 +15,11 @@ const pageMigration = laterMigrations.find(({ name }) => name === "0012_drama.sq
 const taxonomyMigration = laterMigrations.find(({ name }) => name === "0026_drama_trailer_content_taxonomy.sql");
 const flagsMigration = laterMigrations.find(({ name }) => name === "0027_remove_drama_trailer_publication_flags.sql");
 const planDateMigration = laterMigrations.find(({ name }) => name === "0028_drama_trailer_publish_plan_date.sql");
+const publicationMigration = laterMigrations.find(({ name }) => name === "0029_drama_trailer_is_published.sql");
+const removeMediaFieldsMigration = laterMigrations.find(({ name }) => name === "0030_remove_legacy_drama_media_fields.sql");
 
-if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration || !flagsMigration || !planDateMigration) {
-  throw new Error("Expected People and Drama migrations through 0028.");
+if (!createMigration || !apiMigration || !roleMigration || !contentMigration || !dataPathMigration || !storyPathMigration || !cdnMigration || !pageMigration || !taxonomyMigration || !flagsMigration || !planDateMigration || !publicationMigration || !removeMediaFieldsMigration) {
+  throw new Error("Expected People and Drama migrations through 0030.");
 }
 
 // Seed the original schema to verify that upgrades backfill existing rows
@@ -137,6 +139,19 @@ if (!(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").bind(ro
   expect(await row.first()).toEqual(withoutFlags);
   await applyD1Migrations(env.DB, [planDateMigration]);
   expect(await row.first()).toEqual({ ...withoutFlags, publish_plan_date: "2026-11-10" });
+  await env.DB.prepare("UPDATE drama_trailers SET publish_plan_date = NULL WHERE drama_trailer_id = ?")
+    .bind(drama_trailer_id).run();
+  await applyD1Migrations(env.DB, [publicationMigration]);
+  expect(await row.first()).toEqual({
+    ...withoutFlags, publish_plan_date: "2026-11-10", is_base_png: 0, is_published: 0,
+  });
+  await env.DB.prepare("UPDATE drama_trailers SET publish_plan_date = NULL WHERE drama_trailer_id = ?")
+    .bind(drama_trailer_id).run();
+  await applyD1Migrations(env.DB, [removeMediaFieldsMigration]);
+  const { publish_date: _legacyDate, is_created_webp_open_graph: _legacyReady, ...withoutMediaFields } = withoutFlags;
+  expect(await row.first()).toEqual({
+    ...withoutMediaFields, publish_plan_date: null, is_base_png: 0, is_published: 0,
+  });
   expect(await job.first()).toEqual(jobBefore);
   expect(await audit.first()).toEqual(auditBefore);
   expect(await env.DB.prepare("SELECT people_id, position FROM drama_trailer_people WHERE drama_trailer_id = ?")

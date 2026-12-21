@@ -64,5 +64,19 @@ export async function regenerateDramaOverview(env: Store) {
     throw new ApiError(409, "ETAG_CONFLICT", "Drama overview changed during regeneration. Retry the request.");
   }
 
+  const included = results.flatMap((row) => row.drama_trailer_id === null ? [] : [[row.drama_trailer_id, row.year]]);
+  await env.DB.prepare(`
+    WITH included AS (
+      SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS year FROM json_each(?)
+    ), publication AS (
+      SELECT t.id, (t.deleted_at IS NULL AND t.is_cdn_data = 1
+        AND t.is_asset_image = 1 AND t.is_asset_video = 1 AND included.id IS NOT NULL) AS published
+      FROM drama_trailers AS t
+      LEFT JOIN included ON included.id = t.drama_trailer_id AND included.year = t.year
+    )
+    UPDATE drama_trailers SET is_published = publication.published
+    FROM publication WHERE drama_trailers.id = publication.id AND is_published <> publication.published
+  `).bind(JSON.stringify(included)).run();
+
   return { document, meta: { object_key: saved.key, etag: saved.etag } };
 }

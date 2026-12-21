@@ -40,7 +40,6 @@ describe("Drama Trailers", () => {
       ...trailer,
       category: "Life",
       sub_category: "Disaster & Recovery",
-      publish_date: null,
       publish_plan_date: null,
       parent_id: trailer.drama_trailer_id,
       ep: 1,
@@ -49,7 +48,7 @@ describe("Drama Trailers", () => {
       is_asset_image: false,
       is_asset_video: false,
       is_base_png: false,
-      is_created_webp_open_graph: false,
+      is_published: false,
       data_path: {
         th: "/drama/life-story-2569/after-the-rain/th.json",
         en: "/drama/life-story-2569/after-the-rain/en.json",
@@ -186,7 +185,7 @@ describe("Drama Trailers", () => {
     expect(JSON.parse(correction!.changed_fields)).toEqual(["parent_id", "ep"]);
   });
 
-  it("sets, preserves, and clears publish_date and uses active taxonomy IDs", async () => {
+  it("uses active taxonomy IDs and rejects retired or read-only publication fields", async () => {
     const id = "trailer-taxonomy-lifecycle";
     const path = `${base}/${id}`;
     const create = (fields: object) => api(base, jsonBody({
@@ -198,9 +197,10 @@ describe("Drama Trailers", () => {
     };
     await code(await create({ content_id: "missing" }), 400, "INVALID_CONTENT_CATEGORY");
     await code(await create({ sub_category_id: "first-love" }), 400, "INVALID_CONTENT_SUBCATEGORY");
-    const created = await create({ publish_date: null });
+    await code(await create({ publish_date: null }), 400, "VALIDATION_ERROR");
+    const created = await create({});
     expect(created.status).toBe(201);
-    expect(await created.json()).toMatchObject({ data: { drama_trailer: { publish_date: null } } });
+    expect(await created.json()).toMatchObject({ data: { drama_trailer: { is_published: false } } });
 
     // Match the original search-key layout that 0026 leaves unchanged.
     await env.DB.prepare("UPDATE drama_trailers SET search_key = ? WHERE drama_trailer_id = ?").bind(
@@ -210,19 +210,20 @@ describe("Drama Trailers", () => {
     await code(await patch(path, 1, { sub_category: "First Love" }), 400, "VALIDATION_ERROR");
     await code(await patch(path, 1, { content_id: "love" }), 400, "INVALID_CONTENT_SUBCATEGORY");
     await code(await patch(path, 1, { publish_date: "2026-04-31" }), 400, "VALIDATION_ERROR");
+    await code(await patch(path, 1, { is_published: true }), 400, "VALIDATION_ERROR");
     expect(await (await patch(path, 1, {
-      content_id: "love", sub_category_id: "first-love", publish_date: "2028-02-29",
+      content_id: "love", sub_category_id: "first-love", publish_plan_date: "2028-02-29",
     })).json()).toMatchObject({ data: { drama_trailer: {
-      content_id: "love", sub_category_id: "first-love", category: "Love", sub_category: "First Love", publish_date: "2028-02-29",
+      content_id: "love", sub_category_id: "first-love", category: "Love", sub_category: "First Love", publish_plan_date: "2028-02-29",
     }, meta: { version: 2 } } });
     for (const q of ["natural-disaster", "flood-recovery"]) {
       expect(await (await api(`${base}/search?q=${q}&content_id=love`)).json())
         .toMatchObject({ data: [{ drama_trailer: { drama_trailer_id: id } }] });
     }
     expect(await (await patch(path, 2, { status: "published" })).json())
-      .toMatchObject({ data: { drama_trailer: { publish_date: "2028-02-29" }, meta: { version: 3 } } });
-    expect(await (await patch(path, 3, { publish_date: null })).json())
-      .toMatchObject({ data: { drama_trailer: { publish_date: null }, meta: { version: 4 } } });
+      .toMatchObject({ data: { drama_trailer: { publish_plan_date: "2028-02-29", is_published: false }, meta: { version: 3 } } });
+    expect(await (await patch(path, 3, { publish_plan_date: null })).json())
+      .toMatchObject({ data: { drama_trailer: { publish_plan_date: null }, meta: { version: 4 } } });
     for (const query of ["category=Love", "sub_category=first-love", "publish_date=2028-02-29", "sort=publish_date"]) {
       await code(await api(`${base}?${query}`), 400, "VALIDATION_ERROR");
     }
@@ -232,7 +233,7 @@ describe("Drama Trailers", () => {
     expect((await api(`${path}?version=4`, { method: "DELETE" })).status).toBe(200);
     expect((await api(`${subcategory}?version=1`, { method: "DELETE" })).status).toBe(200);
     expect(await (await api(`${path}?include_deleted=true`)).json())
-      .toMatchObject({ data: { drama_trailer: { category: "Love", sub_category: "First Love", publish_date: null } } });
+      .toMatchObject({ data: { drama_trailer: { category: "Love", sub_category: "First Love", publish_plan_date: null } } });
     await code(await api(`${path}/restore?version=5`, { method: "POST" }), 400, "INVALID_CONTENT_SUBCATEGORY");
     expect((await api(`${subcategory}/restore?version=2`, { method: "POST" })).status).toBe(200);
     expect((await api(`${path}/restore?version=5`, { method: "POST" })).status).toBe(200);
@@ -243,11 +244,10 @@ describe("Drama Trailers", () => {
     const [late, first, sameDay, unplanned] = ids;
     const firstDate = "2028-02-29";
     const lateDate = "2028-03-01";
-    const actualDate = "2026-12-20";
     for (const [index, id] of ids.entries()) {
       const response = await api(base, jsonBody({
         ...trailer, drama_trailer_id: id, soundtrack: unselected, status: "planned",
-        publish_date: actualDate, publish_plan_date: [lateDate, firstDate, firstDate, undefined][index],
+        publish_plan_date: [lateDate, firstDate, firstDate, undefined][index],
       }));
       expect(response.status).toBe(201);
     }
@@ -278,7 +278,7 @@ describe("Drama Trailers", () => {
     expect(await (await patch(path, 1, { title_en: "Updated schedule title" })).json())
       .toMatchObject({ data: { drama_trailer: { publish_plan_date: firstDate } } });
     expect(await (await patch(path, 2, { publish_plan_date: null })).json())
-      .toMatchObject({ data: { drama_trailer: { publish_plan_date: null, publish_date: actualDate, status: "planned" } } });
+      .toMatchObject({ data: { drama_trailer: { publish_plan_date: null, is_published: false, status: "planned" } } });
     const log = await env.DB.prepare(`SELECT changed_fields,
       json_extract(previous_snapshot, '$.publish_plan_date') AS previous_date,
       json_extract(snapshot, '$.publish_plan_date') AS next_date
@@ -335,13 +335,13 @@ describe("Drama Trailers", () => {
       expect((await api(`${base}/search?q=after&${flag}=true`)).status).toBe(400);
     }
     const attempts = await Promise.all([
-      patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", publish_date: "2026-12-11" }),
-      patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", publish_date: "2026-12-12" }),
+      patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", publish_plan_date: "2026-12-11" }),
+      patch(path, 1, { people_id: reversed, lead_character_role: leadRole, status: "published", publish_plan_date: "2026-12-12" }),
     ]);
     expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409]);
-    const winner = await attempts.find(({ status }) => status === 200)!.json<{ data: { drama_trailer: typeof trailer & { publish_date: string } } }>();
+    const winner = await attempts.find(({ status }) => status === 200)!.json<{ data: { drama_trailer: typeof trailer & { publish_plan_date: string } } }>();
     expect(winner.data.drama_trailer).toMatchObject({ people_id: reversed, lead_character_role: leadRole, status: "published" });
-    expect(["2026-12-11", "2026-12-12"]).toContain(winner.data.drama_trailer.publish_date);
+    expect(["2026-12-11", "2026-12-12"]).toContain(winner.data.drama_trailer.publish_plan_date);
     expect(await attempts.find(({ status }) => status === 409)!.json()).toMatchObject({
       error: { code: "VERSION_CONFLICT", details: { current_version: 2 } },
     });

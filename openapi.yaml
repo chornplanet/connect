@@ -548,7 +548,7 @@ components:
       type: object
       minProperties: 1
       additionalProperties: false
-      description: Supplied objects and arrays replace their current values. The resulting content_id and sub_category_id must match active taxonomy. Omit either date to preserve it or send null to clear it. Labels, parent_id, and ep cannot be patched.
+      description: Supplied objects and arrays replace their current values. The resulting content_id and sub_category_id must match active taxonomy. Omit the plan date to preserve it or send null to clear it. Labels, parent_id, and ep cannot be patched.
       properties: &dramaTrailerFields
         title_th: { type: string, minLength: 1, maxLength: 300 }
         title_en: { type: string, minLength: 1, maxLength: 300 }
@@ -564,16 +564,11 @@ components:
         lead_character_role: { $ref: "#/components/schemas/DramaTrailerLeadCharacterRole" }
         content_id: *contentSlugRef
         sub_category_id: *contentSlugRef
-        publish_date:
-          type: string
-          format: date
-          nullable: true
-          description: Trailer publication calendar date (YYYY-MM-DD), distinct from original_news_source.published_date.
         publish_plan_date:
           type: string
           format: date
           nullable: true
-          description: Planned publication calendar date (YYYY-MM-DD), independent of publish_date. Multiple trailers may share a date. Setting it does not publish the trailer.
+          description: Planned publication calendar date (YYYY-MM-DD). Multiple trailers may share a date. Setting it does not publish the trailer.
         genre:
           type: array
           items: { $ref: "#/components/schemas/DramaTrailerLabel" }
@@ -590,7 +585,7 @@ components:
     DramaTrailerCreate:
       type: object
       additionalProperties: false
-      description: Supply matching active Content Plan IDs. Omit publish_date or publish_plan_date, or send null, when unset. The category and sub_category labels are response-only.
+      description: Supply matching active Content Plan IDs. Omit publish_plan_date or send null when unset. The category and sub_category labels are response-only.
       required: &dramaTrailerRequired [drama_trailer_id, title_th, title_en, year, month, original_news_source, people_id, lead_character_role, content_id, sub_category_id, genre, inspiration, plot, storyboard, concluding_remarks, soundtrack, status]
       properties:
         <<: *dramaTrailerFields
@@ -611,7 +606,7 @@ components:
           additionalProperties: false
           allOf:
             - required: *dramaTrailerRequired
-            - required: [category, sub_category, publish_date, publish_plan_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_created_webp_open_graph]
+            - required: [category, sub_category, publish_plan_date, parent_id, ep, id, data_path, is_cdn_data, is_asset_image, is_asset_video, is_base_png, is_published]
           properties:
             <<: *dramaTrailerFields
             category: { type: string, readOnly: true, description: The short Content Plan category label., example: Life }
@@ -624,10 +619,10 @@ components:
               description: "Server-assigned episode: 1 for root trailers, otherwise the highest ep among the parent trailer and all trailers sharing parent_id (including soft-deleted trailers) plus 1."
             id: { type: integer, minimum: 1, readOnly: true }
             is_cdn_data: { type: boolean, readOnly: true, description: "Connect has verified both active languages and three derived R2 objects. Does not indicate actual media availability." }
-            is_asset_image: { type: boolean, readOnly: true, description: All required image manifest sources were verified in the asset bucket. Base PNGs marked is_remove are excluded. }
-            is_asset_video: { type: boolean, readOnly: true, description: All video manifest sources were verified in the asset bucket. }
-            is_base_png: { type: boolean, readOnly: true, description: Base PNGs are marked ready for variant generation. }
-            is_created_webp_open_graph: { type: boolean, readOnly: true, description: All WebP and Open Graph variants were verified. }
+            is_asset_image: { type: boolean, readOnly: true, description: All WebP and Open Graph variants were verified in the asset bucket. }
+            is_asset_video: { type: boolean, readOnly: true, description: The intro MP4 was verified in the asset bucket. }
+            is_base_png: { type: boolean, readOnly: true, description: Hub verified all local base PNGs in desktop, square, and verticals. }
+            is_published: { type: boolean, readOnly: true, description: The media-ready trailer was included in the saved Drama overview. }
             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
             data_path:
               type: object
@@ -2359,11 +2354,17 @@ paths:
       tags: [Drama Trailers]
       summary: Build, upload, verify, and clean up Drama media
       description: >
-        For active trailers with generation incomplete, dispatches a Hub job to generate and upload media.
-        Connect verifies the uploads, regenerates the Drama overview, and cleans R2 base PNGs.
+        For active trailers needing media verification or publication, dispatches a Hub job.
+        Hub checks local base PNGs and stages missing uploads. Connect verifies images and video independently,
+        then regenerates the Drama overview and cleans R2 base PNGs for eligible trailers.
         The job completes after Hub confirms local cleanup. Use the job status endpoint to follow progress.
         Retry with the same POST after resolving a reported failure.
         The trailer-scoped path processes only the specified trailer.
+      parameters:
+        - name: reconcile
+          in: query
+          schema: { type: boolean, default: false }
+          description: With Hub configured, also recheck already-published trailers.
       responses:
         "200":
           description: Batch summary, including individual trailer failures. A concurrent batch can finish a trailer first, reported as skipped.
@@ -2377,11 +2378,12 @@ paths:
                   data:
                     type: object
                     additionalProperties: false
-                    required: [eligible, completed, pending_upload, failed, results]
+                    required: [eligible, completed, pending_upload, pending_content, failed, results]
                     properties:
                       eligible: { type: integer, minimum: 0 }
                       completed: { type: integer, minimum: 0 }
                       pending_upload: { type: integer, minimum: 0 }
+                      pending_content: { type: integer, minimum: 0 }
                       pending_cleanup: { type: integer, minimum: 0 }
                       failed: { type: integer, minimum: 0 }
                       results:
@@ -2389,15 +2391,18 @@ paths:
                         items:
                           type: object
                           additionalProperties: false
-                          required: [drama_trailer_id, status, existing, missing, failed, is_created_webp_open_graph]
+                          required: [drama_trailer_id, status, existing, missing, failed, is_base_png, is_asset_image, is_asset_video, is_published]
                           properties:
                             drama_trailer_id: { $ref: "#/components/schemas/DramaTrailerId" }
-                            status: { type: string, enum: [completed, pending_upload, pending_cleanup, failed, skipped] }
+                            status: { type: string, enum: [completed, pending_upload, pending_content, pending_cleanup, failed, skipped] }
                             job_status: { type: string, enum: [queued, running, failed, completed] }
                             existing: { type: integer, minimum: 0 }
                             missing: { type: integer, minimum: 0 }
                             failed: { type: integer, minimum: 0 }
-                            is_created_webp_open_graph: { type: boolean }
+                            is_base_png: { type: boolean }
+                            is_asset_image: { type: boolean }
+                            is_asset_video: { type: boolean }
+                            is_published: { type: boolean }
                             video_status: { type: string, enum: [verified, missing, invalid] }
                             removed_base_pngs: { type: integer, minimum: 0 }
                             error:
@@ -2480,7 +2485,7 @@ paths:
       tags: [Drama Trailers]
       summary: Clean up verified leftovers for completed trailers
       description: >
-        For active trailers with is_created_webp_open_graph true, Hub removes verified local media.
+        For active trailers with is_asset_image and is_asset_video true, Hub removes verified local derived media.
         Connect then rechecks the uploaded variants and removes any remaining R2 base PNGs.
         Use the job status endpoint to follow progress. Repeating the request after successful standalone cleanup
         returns completed_cleanup without queuing another job. The trailer-scoped path processes only the specified trailer.
@@ -2740,7 +2745,7 @@ paths:
       summary: Refresh stored asset readiness from the data and asset buckets
       responses:
         "200":
-          description: Independent verification of the image and video manifests and their referenced assets.
+          description: Independent verification of WebP and Open Graph variants and the intro MP4. Local base PNGs are excluded. This operation does not publish a trailer.
           content:
             application/json:
               schema:
@@ -2758,7 +2763,7 @@ paths:
                         type: object
                         required: [status, missing]
                         properties:
-                          status: { type: string, enum: [ready, manifest_missing, manifest_invalid, assets_missing] }
+                          status: { type: string, enum: [ready, manifest_missing, manifest_invalid, assets_missing, assets_invalid] }
                           missing: { type: array, items: { type: string } }
                       video: *dramaAssetCheck
         "400": { $ref: "#/components/responses/Error" }
@@ -3072,7 +3077,8 @@ paths:
         Replaces drama/overview.json in R2_DATA_BUCKET with a snapshot of drama_trailers.
         Non-deleted trailers define the years, ordered newest first using the Buddhist year (Gregorian year + 543).
         Each year includes only non-deleted trailers with is_cdn_data, is_asset_image, and is_asset_video all true,
-        ordered by ascending registry ID. Years with no qualifying trailers have an empty active_trailers array.
+         ordered by ascending registry ID. Years with no qualifying trailers have an empty active_trailers array.
+        After a successful R2 write, Connect synchronizes is_published from the saved membership.
       responses:
         "200":
           description: The generated document and metadata from the successful R2 write.
