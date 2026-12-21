@@ -1,4 +1,4 @@
--- Promote to the top-level migrations directory after production reconciliation.
+-- Apply only after the production media reconciliation has been verified.
 ALTER TABLE drama_trailers DROP COLUMN publish_date;
 ALTER TABLE drama_trailers DROP COLUMN is_created_webp_open_graph;
 
