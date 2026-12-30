@@ -7,6 +7,18 @@
 - Protect `main` by requiring pull requests and the `Connect checks` status check from `.github/workflows/CICD.yml`. Enable GitHub's **Automatically delete head branches** setting for merged PRs.
 - After a PR is merged, fetch and prune `origin`. Confirm the PR merged into `main` and the local branch has no unpublished work. Switch to `main`, update it with `git pull --ff-only`, and delete the merged local branch with `git branch -d`. If that refuses after a squash or rebase merge, verify that all local changes landed before deleting that specific branch. Preserve branches with open PRs or unmerged work.
 
+## Simply branch management
+
+When asked to commit, merge to `main`, and clean the local branch:
+
+1. Verify the changes and commit only the requested scope on the task branch.
+2. Switch to local `main` and merge the task branch, preferring a fast-forward.
+3. Verify the task commit is in `main`, then delete the merged local branch with
+   `git branch -d <branch>`. If it is already merged, skip the commit and merge.
+
+This is a local workflow. Publishing still follows the pull request process.
+Pushing, deleting remote branches, and deploying require separate approval.
+
 ## Development and checks
 
 - Use Node.js 24 to match CI, the pnpm version declared in `package.json`, and the Wrangler version resolved by `pnpm-lock.yaml`. Install with `pnpm install --frozen-lockfile`.
