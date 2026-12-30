@@ -59,6 +59,7 @@ const PERSON_SNAPSHOT_SQL = `json_object(
   'role', role,
   'is_style', json(CASE WHEN is_style = 1 THEN 'true' ELSE 'false' END),
   'is_drama', json(CASE WHEN is_drama = 1 THEN 'true' ELSE 'false' END),
+  'image', json(image),
   'th_info', json(th_info),
   'en_info', json(en_info)
 )`;
@@ -101,6 +102,7 @@ function personFromInput(id: number, input: PersonInput): Person {
     role: input.role,
     is_style: input.is_style,
     is_drama: input.is_drama,
+    image: { count: 0, srcs: [] },
     th_info: normalizeInfo(input.th_info as ThaiInfo),
     en_info: normalizeInfo(input.en_info as EnglishInfo),
   };
@@ -385,7 +387,7 @@ export async function updatePerson(
   peopleId: string,
   patch: PersonPatch,
   expectedVersion: number,
-  options: MutationOptions = {},
+  options: MutationOptions & { referenceImage?: string } = {},
 ): Promise<MutationOutcome> {
   const source = options.source ?? "api";
   const currentRow = await getRow(db, peopleId, true);
@@ -396,6 +398,10 @@ export async function updatePerson(
   if (currentRow.deleted_at) throw notFound();
 
   const current = rowToPerson(currentRow);
+  if (options.referenceImage && current.image.srcs.includes(options.referenceImage)) {
+    return { record: rowToRecord(currentRow), changeId: null };
+  }
+  const srcs = options.referenceImage ? [...current.image.srcs, options.referenceImage] : current.image.srcs;
   const merged = {
     ...current,
     ...(patch.age === undefined ? {} : { age: patch.age === null ? undefined : patch.age }),
@@ -425,7 +431,10 @@ export async function updatePerson(
   const keys = personNameKeys(validated);
   await ensureNoDuplicateNames(db, keys, peopleId);
 
-  const next = toPersonObject(personFromInput(current.id, validated));
+  const next = toPersonObject({
+    ...personFromInput(current.id, validated),
+    image: { count: srcs.length, srcs },
+  });
   const changedFields = computeChangedFields(current, next);
   const now = nowIso();
   const newVersion = currentVersion + 1;
@@ -436,7 +445,7 @@ export async function updatePerson(
       .prepare(
         `UPDATE population
          SET age = ?, is_web = ?, is_warrior = ?, is_multiverse = ?, role = ?,
-             is_style = ?, is_drama = ?, th_info = ?, en_info = ?,
+             is_style = ?, is_drama = ?, th_info = ?, en_info = ?, image = ?,
              th_name_key = ?, en_name_key = ?, name_key_version = version + 1,
              version = version + 1, updated_at = ?
          WHERE people_id = ? AND version = ? AND deleted_at IS NULL`,
@@ -451,6 +460,7 @@ export async function updatePerson(
         flag(validated.is_drama),
          serializeInfo(validated.th_info),
          serializeInfo(validated.en_info),
+         JSON.stringify(next.image),
          keys.th,
          keys.en,
         now,

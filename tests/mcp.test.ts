@@ -822,6 +822,7 @@ describe("People MCP", () => {
     const created = await call("create_person", { person });
     expect(created.result.structuredContent.data.person).toEqual({
       ...person, id: expect.any(Number), gendercide: expect.stringMatching(/^w\d{4,}$/),
+      image: { count: 0, srcs: [] },
     });
     expect(created.result.structuredContent.data.meta.version).toBe(1);
     const singers = await call("list_people", { role: "singer" }, reader);

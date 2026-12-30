@@ -1118,7 +1118,7 @@ components:
         is immutable after creation.
       additionalProperties: false
       required:
-        [id, people_id, gendercide, is_web, is_warrior, is_multiverse, role, is_style, is_drama, th_info, en_info]
+        [id, people_id, gendercide, is_web, is_warrior, is_multiverse, role, is_style, is_drama, th_info, en_info, image]
       properties:
         id:
           type: integer
@@ -1151,6 +1151,23 @@ components:
           $ref: "#/components/schemas/ThaiInfo"
         en_info:
           $ref: "#/components/schemas/EnglishInfo"
+        image:
+          type: object
+          readOnly: true
+          additionalProperties: false
+          description: Reference images uploaded by Hub for this person.
+          required: [count, srcs]
+          properties:
+            count:
+              type: integer
+              minimum: 0
+              description: Number of URLs in srcs.
+            srcs:
+              type: array
+              uniqueItems: true
+              items:
+                type: string
+                format: uri
     PersonInput:
       type: object
       additionalProperties: false
