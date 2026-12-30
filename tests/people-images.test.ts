@@ -27,6 +27,17 @@ test("only verified Hub assets become versioned People reference images", async 
   const object = await env.DRAMA_ASSET_BUCKET!.put(`people/${filename}`, "webp fixture", {
     httpMetadata: { contentType: "image/webp" },
   });
+  const unknownFilename = `${ids[0]} and unknown-person.webp`;
+  const unknownObject = await env.DRAMA_ASSET_BUCKET!.put(`people/${unknownFilename}`, "webp fixture", {
+    httpMetadata: { contentType: "image/webp" },
+  });
+  expect((await callback({ filename: unknownFilename, verify_only: true })).ok).toBe(false);
+  expect((await callback({ filename: unknownFilename, etag: "mismatch", verify_only: true })).status).toBe(409);
+  expect((await callback({ filename: unknownFilename, etag: unknownObject.httpEtag, verify_only: true })).status).toBe(204);
+  expect((await callback({ filename: unknownFilename, etag: unknownObject.httpEtag })).status).toBe(404);
+  expect(await (await api(`/v1/people/${ids[0]}`)).json()).toMatchObject({
+    data: { person: { image: { count: 0, srcs: [] } } },
+  });
   for (let attempt = 0; attempt < 2; attempt++) {
     expect((await callback({ filename, etag: object.httpEtag })).status).toBe(204);
   }
