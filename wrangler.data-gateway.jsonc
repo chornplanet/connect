@@ -7,5 +7,5 @@
   "preview_urls": false,
   "routes": [{ "pattern": "data.chornplanet.com/*", "zone_name": "chornplanet.com" }],
   "r2_buckets": [{ "binding": "CHORN_DATA", "bucket_name": "chornplanet-data" }],
-  "services": [{ "binding": "CONNECT_DRAMA", "service": "d1-sqlite", "entrypoint": "DramaPublication" }]
+  "services": [{ "binding": "CONNECT_DRAMA", "service": "chornplanet-connect", "entrypoint": "DramaPublication" }]
 }

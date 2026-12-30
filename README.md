@@ -276,8 +276,8 @@ and MCP readers.
    GitHub account ID.
 2. After deployment approval, create a dedicated Workers KV namespace for
    `OAUTH_KV` and put its ID in `wrangler.jsonc`. Attach `connect.chornplanet.com`
-   to `d1-sqlite`. Keep the previous domain until clients are verified on the
-   new hostname and its removal is approved.
+   to `chornplanet-connect`. The `chornplanet-data-api` Worker calls the
+   `DramaPublication` entrypoint through its `CONNECT_DRAMA` service binding.
 3. Set Workers Secrets `WONDERGATE_GITHUB_CLIENT_ID`,
    `WONDERGATE_GITHUB_CLIENT_SECRET`, `GITHUB_CLIENT_ID`,
    `GITHUB_CLIENT_SECRET`, and `MCP_GITHUB_ADMINS`. The legacy pairs are
