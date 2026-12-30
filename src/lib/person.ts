@@ -85,6 +85,7 @@ export function rowToPerson(row: PopulationRow): Person {
     role: row.role ?? null,
     is_style: Boolean(row.is_style),
     is_drama: Boolean(row.is_drama),
+    image: JSON.parse(row.image) as Person["image"],
     th_info: parseStoredInfo(row.th_info, "th") as ThaiInfo,
     en_info: parseStoredInfo(row.en_info, "en") as EnglishInfo,
   };
@@ -118,6 +119,7 @@ export function toPersonObject(person: Person): Person {
     role: person.role,
     is_style: person.is_style,
     is_drama: person.is_drama,
+    image: person.image,
     th_info: thInfo,
     en_info: enInfo,
   };
@@ -136,6 +138,7 @@ export function computeChangedFields(current: Person, next: Person): string[] {
     "role",
     "is_style",
     "is_drama",
+    "image",
     "th_info",
     "en_info",
   ];

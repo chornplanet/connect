@@ -204,10 +204,21 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
     ...await searchPeople(db, query),
     query: { q: query.q, lang: query.lang },
   }));
-  register("get_person", "Get a person and the version needed for updates.", z.strictObject({
+  register("get_person", "Get a person, reference image URLs in person.image.srcs, and the version needed for updates.", z.strictObject({
     people_id: peopleIdSchema,
     include_deleted: optionalFlag,
-  }), async (input) => ({ data: await getPerson(db, input.people_id, input.include_deleted) }));
+  }), async (input) => ({ data: await getPerson(db, input.people_id, input.include_deleted) }), false, z.strictObject({
+    data: z.strictObject({
+      person: z.looseObject({
+        people_id: peopleIdSchema,
+        image: z.strictObject({
+          count: z.number().int().nonnegative(),
+          srcs: z.array(z.url()),
+        }),
+      }),
+      meta: z.looseObject({ version }),
+    }),
+  }));
   register("list_people", "List people by project, exact lowercase kebab-case role, gender, or project flags.", listInput,
     (query) => listPeople(db, query));
   register("check_duplicate_person", "Check whether a proposed new person conflicts with an identifier or active name. This does not reserve identifiers.", duplicateInput,

@@ -12,7 +12,7 @@ describe("people CRUD", () => {
     expect(response.headers.get("X-Record-Version")).toBe("1");
 
     const body = (await response.json()) as ApiPersonResponse;
-    expect(body.data.person).toEqual(person);
+    expect(body.data.person).toEqual({ ...person, image: { count: 0, srcs: [] } });
     expect(Object.keys(body.data.person)).toEqual([
       "id",
       "people_id",
@@ -23,6 +23,7 @@ describe("people CRUD", () => {
       "role",
       "is_style",
       "is_drama",
+      "image",
       "th_info",
       "en_info",
     ]);

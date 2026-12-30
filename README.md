@@ -388,6 +388,8 @@ Database errors and secrets are never exposed. Every response includes
 | `PATCH` | `/v1/people/{people_id}` | Partial update with version check. |
 | `DELETE` | `/v1/people/{people_id}` | Soft delete with version check. |
 
+People responses include `person.image`, a read-only `{ count, srcs }` object. Each URL in `srcs` can be used as a reference for the selected `people_id`; people without images return `{ "count": 0, "srcs": [] }`. The People Wondergate `get_person` tool returns the same field. Import images through Hub's `POST /v1/people/create`; Connect verifies the R2 object before adding the reference to the versioned person record.
+
 The full contract is in [`openapi.yaml`](./openapi.yaml).
 
 ### List and search
@@ -1476,6 +1478,10 @@ name indexes, the change log, and sync operation tracking. It also seeds one
 `migrations/0003_people_name_keys.sql` adds the internal normalized keys,
 partial unique indexes, and guards for activation. `pnpm db:migrate:local`
 applies migrations and then audits, backfills, and activates the keys on local D1.
+
+`migrations/0031_population_image.sql` adds the People reference image field
+with an empty default for existing rows. Apply it before deploying a Worker
+that serves the new field. It needs no name-key cutover or image backfill.
 
 Write through REST or MCP so name keys, record versions, and change-log entries
 stay consistent.

@@ -56,6 +56,11 @@ export interface EnglishInfoInput {
 
 export type AnyInfoInput = ThaiInfoInput | EnglishInfoInput;
 
+export interface PersonImage {
+  count: number;
+  srcs: string[];
+}
+
 export interface Person {
   id: number;
   people_id: string;
@@ -67,6 +72,7 @@ export interface Person {
   role: string | null;
   is_style: boolean;
   is_drama: boolean;
+  image: PersonImage;
   th_info: ThaiInfo;
   en_info: EnglishInfo;
 }
@@ -133,6 +139,7 @@ export interface PopulationRow {
   role: string | null;
   is_style: number;
   is_drama: number;
+  image: string;
   th_info: string;
   en_info: string;
   version: number;

@@ -78,9 +78,11 @@ export function scheduleHubDispatch(c: Context<AppContext>) {
   c.executionCtx.waitUntil(dispatchHubJobs(c.env).catch(() => console.warn("Drama Hub dispatch failed")));
 }
 
-dramaHubCallbacks.post("/internal/build_webp/result", async (c) => {
+export async function requireHubCallback(c: Context<AppContext>) {
   const { env } = c;
-  if (!env.HUB_URL || !env.HUB_CALLBACK_TOKEN) return c.notFound();
+  if (!env.HUB_URL || !env.HUB_CALLBACK_TOKEN) {
+    throw new ApiError(404, "NOT_FOUND", "Route not found.");
+  }
   const header = c.req.header("Authorization") ?? "";
   const encoder = new TextEncoder();
   const [actual, expected] = await Promise.all([header, `Bearer ${env.HUB_CALLBACK_TOKEN}`].map((value) =>
@@ -88,6 +90,11 @@ dramaHubCallbacks.post("/internal/build_webp/result", async (c) => {
   if (!crypto.subtle.timingSafeEqual(actual, expected)) {
     throw new ApiError(401, "UNAUTHORIZED", "Invalid Hub credentials.");
   }
+}
+
+dramaHubCallbacks.post("/internal/build_webp/result", async (c) => {
+  await requireHubCallback(c);
+  const { env } = c;
   const { drama_trailer_id: id, job_id: jobId, phase, error, readiness } = await parseJsonBody(c, hubResult);
   const cleanup = await unwrapDramaWrite(dramaWriter(env, id).reportHubJob(id, jobId, phase, error, readiness?.is_base_png));
   if (cleanup) scheduleHubDispatch(c);
