@@ -286,13 +286,14 @@ export async function checkDuplicatePerson(db: D1Database, candidate: DuplicateC
 export async function createPerson(
   db: D1Database,
   input: PersonInput,
-  options: MutationOptions = {},
+  options: MutationOptions & { referenceImage?: string } = {},
 ): Promise<MutationOutcome> {
   const source = options.source ?? "api";
   const peopleId = input.people_id ?? generatePeopleId(input.en_info);
   const providedGendercide = input.gendercide;
   const prefix = GENDER_PREFIX[input.th_info.gender];
   const keys = personNameKeys(input);
+  const srcs = options.referenceImage ? [options.referenceImage] : [];
 
   await checkCreateConflicts(db, input, peopleId, keys);
 
@@ -305,9 +306,9 @@ export async function createPerson(
         .prepare(
            `INSERT INTO population (
              people_id, gendercide, age, is_web, is_warrior, is_multiverse, role,
-             is_style, is_drama, th_info, en_info, th_name_key, en_name_key, name_key_version,
+             is_style, is_drama, image, th_info, en_info, th_name_key, en_name_key, name_key_version,
              version, created_at, updated_at, deleted_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, NULL)`,
         )
         .bind(
           peopleId,
@@ -317,8 +318,9 @@ export async function createPerson(
           flag(input.is_warrior),
           flag(input.is_multiverse),
           input.role,
-          flag(input.is_style),
-          flag(input.is_drama),
+           flag(input.is_style),
+           flag(input.is_drama),
+           JSON.stringify({ count: srcs.length, srcs }),
            serializeInfo(input.th_info),
            serializeInfo(input.en_info),
            keys.th,

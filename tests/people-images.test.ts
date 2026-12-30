@@ -1,7 +1,32 @@
 import { env } from "cloudflare:workers";
 import { expect, test } from "vitest";
 import app from "../src/index";
-import { api, createPerson, jsonBody } from "./helpers";
+import { api, createPerson, jsonBody, personPayload } from "./helpers";
+
+test("creates a Wonderverse person with a verified desktop image and logs the same reference", async () => {
+  const key = "wonderverse/desktop/floating-metropolis.webp";
+  const peopleId = "wonder-image-fixture";
+  const path = `/v1/people/${peopleId}`;
+  const payload = jsonBody(personPayload("WonderImage", { people_id: peopleId }));
+  const create = (reference: string) => api(`/v1/people?reference_image=${encodeURIComponent(reference)}`, payload);
+
+  expect((await create("https://example.com/floating-metropolis.webp")).status).toBe(400);
+  expect((await create(`/assets/${key}`)).status).toBe(409);
+  expect((await api(path)).status).toBe(404);
+
+  await env.DRAMA_ASSET_BUCKET!.put(key, "webp fixture", {
+    httpMetadata: { contentType: "image/webp" },
+  });
+  const response = await create(`/assets/${key}`);
+  const image = { count: 1, srcs: [`https://assets.chornplanet.com/${key}`] };
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ data: { person: { image }, meta: { version: 1 } } });
+  expect(await (await api(path)).json()).toMatchObject({ data: { person: { image } } });
+  expect((await create(`/assets/${key}`)).status).toBe(409);
+  const snapshot = await env.DB.prepare("SELECT snapshot FROM change_log WHERE people_id = ? AND version = 1")
+    .bind(peopleId).first<string>("snapshot");
+  expect(JSON.parse(snapshot!)).toMatchObject({ image });
+});
 
 test("only verified Hub assets become versioned People reference images", async () => {
   const ids = ["image-person-one", "image-person-two"];
