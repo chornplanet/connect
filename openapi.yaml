@@ -1569,6 +1569,15 @@ paths:
     post:
       tags: [People]
       summary: Create a person
+      parameters:
+        - name: reference_image
+          in: query
+          description: Existing Wonderverse desktop WebP path. Connect verifies it in R2 and stores its CDN URL with the new person.
+          schema:
+            type: string
+            maxLength: 255
+            pattern: '^/assets/wonderverse/desktop/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$'
+          example: /assets/wonderverse/desktop/welcome-to-the-floating-metropolis.webp
       requestBody:
         required: true
         content:
@@ -1602,6 +1611,8 @@ paths:
         "413":
           $ref: "#/components/responses/Error"
         "415":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
   /v1/people/search:
     get:

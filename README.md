@@ -390,6 +390,8 @@ Database errors and secrets are never exposed. Every response includes
 
 People responses include `person.image`, a read-only `{ count, srcs }` object. Each URL in `srcs` can be used as a reference for the selected `people_id`; people without images return `{ "count": 0, "srcs": [] }`. The People Wondergate `get_person` tool returns the same field. Import images through Hub's `POST /v1/people/create`; Connect verifies the R2 object before adding the reference to the versioned person record.
 
+When registering a Wonderverse character, `POST /v1/people` also accepts the `reference_image` query parameter, for example `/assets/wonderverse/desktop/welcome-to-the-floating-metropolis.webp`. Connect verifies the existing WebP in R2 and stores `https://assets.chornplanet.com/wonderverse/desktop/welcome-to-the-floating-metropolis.webp` in the initial person record and change log.
+
 The full contract is in [`openapi.yaml`](./openapi.yaml).
 
 ### List and search

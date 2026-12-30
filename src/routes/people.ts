@@ -1,5 +1,7 @@
 import { Hono } from "hono";
+import { z } from "zod";
 import type { AppContext } from "../types/env";
+import { ApiError } from "../lib/errors";
 import {
   parseJsonBody,
   parseParams,
@@ -32,6 +34,10 @@ import {
 import { processSync } from "../services/sync.service";
 
 export const peopleRoutes = new Hono<AppContext>();
+
+const createPersonQuerySchema = z.object({
+  reference_image: z.string().max(255).regex(/^\/assets\/wonderverse\/desktop\/[a-z0-9]+(?:-[a-z0-9]+)*\.webp$/).optional(),
+});
 
 peopleRoutes.get("/", async (c) => {
   const query = parseQuery(c, listQuerySchema);
@@ -68,7 +74,20 @@ peopleRoutes.post("/sync", async (c) => {
 
 peopleRoutes.post("/", async (c) => {
   const input = await parseJsonBody(c, personInputSchema);
-  const outcome = await createPerson(c.env.DB, input);
+  const { reference_image } = parseQuery(c, createPersonQuerySchema);
+  let referenceImage: string | undefined;
+  if (reference_image) {
+    const assets = c.env.DRAMA_ASSET_BUCKET;
+    if (!assets) throw new ApiError(503, "ASSETS_UNAVAILABLE", "The asset bucket is not configured.");
+
+    const key = reference_image.slice("/assets/".length);
+    const asset = await assets.head(key);
+    if (!asset?.size || asset.httpMetadata?.contentType !== "image/webp" || asset.customMetadata?.deleted_at) {
+      throw new ApiError(409, "ASSET_NOT_VERIFIED", "The Wonderverse image could not be verified.");
+    }
+    referenceImage = `https://assets.chornplanet.com/${key}`;
+  }
+  const outcome = await createPerson(c.env.DB, input, { referenceImage });
   setRecordHeaders(c, outcome.record.meta.version);
   c.header("Location", `/v1/people/${encodeURIComponent(outcome.record.person.people_id)}`);
   return c.json({ data: outcome.record }, 201);
