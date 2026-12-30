@@ -1388,6 +1388,121 @@ describe("Wondergate Content", () => {
   });
 });
 
+describe("Wondergate Zones", () => {
+  const path = "/wondergate/zones";
+  const target = `${origin}${path}`;
+
+  it("isolates the Zone catalog and reads and writes through the shared Zone service", async () => {
+    const grant = await issueToken(["people:read", "people:write"], "177541703", target);
+    const readGrant = await issueToken(["people:read"], "1001", target);
+    const request = (method: string, params: object, auth: HeadersInit = grant.headers, modern = false) =>
+      rpc(method, params, auth, modern, {}, "2025-11-25", path);
+    const send = async (method: string, params: object, auth?: HeadersInit, modern?: boolean) =>
+      (await responseBody(await request(method, params, auth, modern))).result;
+    const invoke = (name: string, args: object, auth?: HeadersInit) =>
+      send("tools/call", { name, arguments: args }, auth);
+
+    expect((await request("tools/list", {}, {})).status).toBe(401);
+    expect((await request("tools/list", {}, writer)).status).toBe(401);
+    expect((await rpc("tools/list", {}, grant.headers)).status).toBe(401);
+    expect((await route("/mcp/zones")).status).toBe(404);
+    expect(await (await route(`/.well-known/oauth-protected-resource${path}`)).json()).toMatchObject({ resource: target });
+
+    expect((await route("/wondergate/zones/")).status).toBe(404);
+    const initialized = await send("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo });
+    expect(initialized.serverInfo.name).toBe("chorn-planet-wondergate-zones");
+
+    const names = [
+      "list_zones", "get_zone", "list_zone_categories", "get_zone_category",
+      "create_zone", "update_zone", "delete_zone", "restore_zone",
+      "create_zone_category", "update_zone_category", "delete_zone_category", "restore_zone_category",
+      "get_connect_capabilities",
+    ];
+    const { tools } = await send("tools/list", {}, grant.headers, true);
+    expect(tools).toHaveLength(13);
+    expect(tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    const readonly = await send("tools/list", {}, dot);
+    expect(readonly.tools.map(({ name }: { name: string }) => name)).toEqual([
+      "list_zones", "get_zone", "list_zone_categories", "get_zone_category", "get_connect_capabilities",
+    ]);
+    expect(readonly.tools.every((tool: { annotations: { readOnlyHint: boolean } }) => tool.annotations.readOnlyHint)).toBe(true);
+
+    const capabilities = (await invoke("get_connect_capabilities", { domain: "zones" }, dot)).structuredContent;
+    expect(capabilities).toMatchObject({
+      server: { name: "chorn-planet-wondergate-zones" },
+      canonical_resource: target,
+      active_domain: "zones",
+      max_tool_count: 28,
+      registered_tool_count: 5,
+      zones_contract: { languages: ["th"], default_language: "th" },
+    });
+    expect(capabilities.tools.map(({ name }: { name: string }) => name)).toEqual([
+      "list_zones", "get_zone", "list_zone_categories", "get_zone_category", "get_connect_capabilities",
+    ]);
+    const fullCapabilities = (await invoke("get_connect_capabilities", { domain: "zones" }, grant.headers)).structuredContent;
+    expect(fullCapabilities.registered_tool_count).toBe(13);
+    expect(fullCapabilities.tools.map(({ name }: { name: string }) => name)).toEqual(names);
+    const mismatch = await invoke("get_connect_capabilities", { domain: "content" });
+    expect(mismatch.structuredContent.error.code).toBe("MCP_DOMAIN_MISMATCH");
+
+    expect((await invoke("list_zones", {}, dot)).structuredContent).toEqual(await (await api("/v1/zones")).json());
+    expect((await invoke("get_zone", { zone_id: 1 }, readGrant.headers)).structuredContent)
+      .toEqual(await (await api("/v1/zones/1")).json());
+    expect((await invoke("list_zone_categories", { zone_id: 1, limit: 5 }, readGrant.headers)).structuredContent)
+      .toEqual(await (await api("/v1/zones/categories?zone_id=1&limit=5")).json());
+    expect((await invoke("get_zone_category", { zone_category_id: 1 }, dot)).structuredContent)
+      .toEqual(await (await api("/v1/zones/categories/1")).json());
+
+    const zoneInput = { zone_name: "โซนทดสอบ MCP", zone_group: "ทดสอบ", recommended_outfits: "ชุดลำลอง" };
+    const create = { name: "create_zone", arguments: { zone: zoneInput } };
+    expect((await request("tools/call", create, readGrant.headers, true)).status).toBe(403);
+    const created = await invoke(create.name, create.arguments);
+    expect(created.isError).toBe(false);
+    const zone = created.structuredContent.data;
+    expect(created.structuredContent).toEqual(await (await api(`/v1/zones/${zone.id}`)).json());
+    expect(zone).toMatchObject({ id: 40, version: 1, items: [] });
+
+    const categoryInput = {
+      zone_id: zone.id,
+      name: "หมวดทดสอบ MCP",
+      recommended_outfits: "ชุดลำลอง",
+      critical: { tiktok_shorts: "panorama view, image size 9:16, 1080x1920, full-body" },
+      scenes: ["ฉากทดสอบ"],
+      mood: "#ทดสอบ",
+      reference: "#อ้างอิง",
+    };
+    const createdCategory = await invoke("create_zone_category", { zone_category: categoryInput });
+    expect(createdCategory.isError).toBe(false);
+    const category = createdCategory.structuredContent.data;
+    expect(createdCategory.structuredContent)
+      .toEqual(await (await api(`/v1/zones/categories/${category.id}`)).json());
+
+    const updatedZone = await invoke("update_zone", {
+      zone_id: zone.id, version: zone.version, patch: { zone_name: "โซนทดสอบ MCP แก้ไข" },
+    });
+    expect(updatedZone.structuredContent.data).toMatchObject({
+      id: zone.id, zone_name: "โซนทดสอบ MCP แก้ไข", version: 2,
+    });
+    const updatedCategory = await invoke("update_zone_category", {
+      zone_category_id: category.id, version: category.version, patch: { mood: "#แก้ไข" },
+    });
+    expect(updatedCategory.structuredContent.data).toMatchObject({ id: category.id, mood: "#แก้ไข", version: 2 });
+
+    const blockedZoneDelete = await invoke("delete_zone", { zone_id: zone.id, version: 2 });
+    expect(blockedZoneDelete.structuredContent.error.code).toBe("ZONE_IN_USE");
+    const deletedCategory = await invoke("delete_zone_category", { zone_category_id: category.id, version: 2 });
+    expect(deletedCategory.structuredContent.data).toMatchObject({ version: 3, deleted_at: expect.any(String) });
+    const deletedZone = await invoke("delete_zone", { zone_id: zone.id, version: 2 });
+    expect(deletedZone.structuredContent.data).toMatchObject({ version: 3, deleted_at: expect.any(String) });
+    await expect(invoke("restore_zone_category", { zone_category_id: category.id, version: 3 }))
+      .resolves.toMatchObject({ structuredContent: { error: { code: "INVALID_ZONE" } } });
+    const restoredZone = await invoke("restore_zone", { zone_id: zone.id, version: 3 });
+    expect(restoredZone.structuredContent.data).toMatchObject({ version: 4, deleted_at: null });
+    const restoredCategory = await invoke("restore_zone_category", { zone_category_id: category.id, version: 3 });
+    expect(restoredCategory.structuredContent.data).toMatchObject({ version: 4, deleted_at: null });
+  });
+});
+
 describe("Wondergate Music", () => {
   const path = "/wondergate/music";
   const target = `${origin}${path}`;
@@ -1645,7 +1760,7 @@ describe("Wondergate Phase 1 People", () => {
   });
 
   it("serves no /wondergate aggregate, wildcard, or unapproved Wondergate routes", async () => {
-    for (const path of ["/wondergate", "/wondergate/", "/wondergate/drama/", "/wondergate/people/", "/wondergate/music/"]) {
+    for (const path of ["/wondergate", "/wondergate/", "/wondergate/drama/", "/wondergate/people/", "/wondergate/music/", "/wondergate/content/", "/wondergate/zones/"]) {
       for (const method of ["GET", "POST"]) {
         const response = await route(path, { method });
         expect(response.status, `${method} ${path}`).toBe(404);
@@ -1799,7 +1914,7 @@ describe("Wondergate Phase 1 People", () => {
     const definitions = canonicalTools(bindings);
     const names = definitions.map(({ name }) => name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(57);
+    expect(names).toHaveLength(69);
     for (const endpoint of Object.values(mcpEndpoints)) {
       const count = selectEndpointTools(definitions, endpoint).length + 1;
       if (endpoint.maxTools !== null) expect(count).toBeLessThanOrEqual(28);
