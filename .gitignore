@@ -3,6 +3,7 @@
 !.env.example
 .dev.vars
 .dev.vars.*
+.prod.vars
 !.dev.vars.example
 .wrangler/
 .wrangler-r2-*.jsonc

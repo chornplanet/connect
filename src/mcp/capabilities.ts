@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
+import { defaultZoneLanguage, zoneLanguage } from "../schemas/zone.schema";
 import type { CapabilityScope, McpProduct } from "./domains";
 
 export const MCP_SERVER_VERSION = "3.0.0";
@@ -38,7 +39,7 @@ export const productIdentity: Record<McpProduct, {
 };
 
 export const capabilityInput = z.strictObject({
-  domain: z.enum(["people", "music", "songs", "drama", "connect", "content"]).optional()
+  domain: z.enum(["people", "music", "songs", "drama", "connect", "content", "zones"]).optional()
     .describe("Optionally confirm the active domain. Omit to discover the endpoint catalog."),
 });
 
@@ -56,6 +57,7 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
   const contents = !scope || scope === "drama" || scope === "drama_contents";
   const drama = trailers || contents;
   const content = scope === "content";
+  const zones = scope === "zones";
 
   return {
     api_version: MCP_SERVER_VERSION,
@@ -117,6 +119,21 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
         publication: "The schedule is editorial planning data. It does not publish content.",
       },
     } : {}),
+    ...(zones ? {
+      zones_contract: {
+        storage: "Cloudflare D1 stores independent Thai and English catalogs, seeded with 39 zones and 195 categories each.",
+        languages: zoneLanguage.options,
+        default_language: defaultZoneLanguage,
+        routes: "REST /v1/zones is an alias of /v1/zones/th. Use /v1/zones/en for English. MCP zone tools accept an optional language (th or en).",
+        identity: "IDs are immutable auto-increment integers scoped to a language. Seed IDs match across languages; new records are independent. A category's immutable zone_id refers to a zone in its own language.",
+        concurrency: "Read the current version before updates, deletes, or restores. REST accepts If-Match or version; MCP accepts version.",
+        deletion: "Both tables use soft deletes. A zone cannot be deleted while it has active categories. Category writes and restores require an active zone.",
+        examples: [
+          { name: "get_zone", arguments: { zone_id: 1 } },
+          { name: "list_zone_categories", arguments: { zone_id: 1, limit: 5, language: "en" } },
+        ],
+      },
+    } : {}),
     recovery: {
       VALIDATION_ERROR: "Review the input schema and validation details. MCP input validation can also return JSON-RPC -32602.",
       NOT_FOUND: "Verify the identifier and check include_deleted where supported.",
@@ -137,6 +154,12 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
         INVALID_DRAMA_TRAILER: "Read the parent trailer and confirm it exists and is active.",
         DRAMA_CONTENT_NOT_DELETED: "Read the existing content rather than retrying restore.",
         DRAMA_CONTENT_MIGRATION_REQUIRED: "Use a current write ETag and supply both canonical fields and clean narratives in a reviewed replacement or patch.",
+      } : {}),
+      ...(zones ? {
+        ZONE_IN_USE: "Delete the zone's active categories before deleting the zone.",
+        INVALID_ZONE: "Verify zone_id refers to an existing, active zone.",
+        ZONE_NOT_DELETED: "Read the active zone rather than retrying restore.",
+        ZONE_CATEGORY_NOT_DELETED: "Read the active zone category rather than retrying restore.",
       } : {}),
       ...(trailers ? {
         DUPLICATE_DRAMA_TRAILER_ID: "Read the existing record, including deleted records. Do not create a duplicate.",

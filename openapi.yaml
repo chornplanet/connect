@@ -4,7 +4,7 @@ info:
   version: 3.0.0
   description: |
     Cloudflare D1 is the source of truth for People, Songs, the Wondergate Content plan,
-    Drama Trailers, and the Drama Pages registry.
+    Wondergate Zones, Drama Trailers, and the Drama Pages registry.
     Cloudflare R2 is the source of truth for Drama Page and Drama Contents JSON and stores
     the generated siblings story.txt, image.json, and video.json. Both storage systems support guarded
     writes and soft deletes for source records.
@@ -22,6 +22,7 @@ tags:
   - name: Sync
   - name: Songs
   - name: Wondergate Content
+  - name: Wondergate Zones
   - name: Drama Trailers
   - name: Drama Contents
   - name: Drama Pages
@@ -59,6 +60,26 @@ components:
             required: [data]
             properties:
               data: { $ref: "#/components/schemas/ContentSlot" }
+    ZoneResult:
+      description: The zone, its nested categories, and its record version.
+      headers: *contentRecordHeaders
+      content: &zoneResultBody
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/Zone" }
+    ZoneCategoryResult:
+      description: The zone category and its record version.
+      headers: *contentRecordHeaders
+      content: &zoneCategoryResultBody
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/ZoneCategory" }
     DramaTrailerResult:
       description: Drama Trailer and its record metadata.
       headers: &dramaTrailerHeaders
@@ -134,6 +155,36 @@ components:
       in: query
       schema: { type: integer, minimum: 1, default: 1 }
     ContentLimit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    ZoneId:
+      name: zone_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    ZoneCategoryId:
+      name: zone_category_id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    ZoneIdFilter:
+      name: zone_id
+      in: query
+      schema: { type: integer, minimum: 1 }
+    ZoneGroupFilter:
+      name: zone_group
+      in: query
+      schema: { type: string, minLength: 1, maxLength: 200 }
+    ZoneIncludeDeleted:
+      name: include_deleted
+      in: query
+      schema: { type: boolean, default: false }
+    ZonePage:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    ZoneLimit:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
@@ -342,6 +393,98 @@ components:
             begin_per_week: { type: integer, minimum: 0 }
             target_per_week: { type: integer, minimum: 0 }
             scheduled_per_week: { type: integer, minimum: 0 }
+    ZoneInput:
+      type: object
+      additionalProperties: false
+      required: [zone_name, zone_group, recommended_outfits]
+      properties:
+        zone_name: &zoneLabel { type: string, minLength: 1, maxLength: 200 }
+        zone_group: *zoneLabel
+        recommended_outfits: &zoneOutfits { type: string, minLength: 1, maxLength: 1000 }
+    ZonePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        zone_name: *zoneLabel
+        zone_group: *zoneLabel
+        recommended_outfits: *zoneOutfits
+    ZoneCritical:
+      type: object
+      additionalProperties: false
+      required: [tiktok_shorts]
+      properties:
+        tiktok_shorts: &zoneShortText { type: string, minLength: 1, maxLength: 500 }
+    ZoneScene:
+      type: string
+      minLength: 1
+      maxLength: 1000
+    ZoneCategoryInput:
+      type: object
+      additionalProperties: false
+      required: [zone_id, name, recommended_outfits, critical, scenes, mood, reference]
+      properties:
+        zone_id: &zoneIdSchema { type: integer, minimum: 1 }
+        name: *zoneLabel
+        recommended_outfits: *zoneOutfits
+        critical: { $ref: "#/components/schemas/ZoneCritical" }
+        scenes:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: "#/components/schemas/ZoneScene" }
+        mood: *zoneShortText
+        reference: *zoneShortText
+    ZoneCategoryPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: *zoneLabel
+        recommended_outfits: *zoneOutfits
+        critical: { $ref: "#/components/schemas/ZoneCritical" }
+        scenes:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: "#/components/schemas/ZoneScene" }
+        mood: *zoneShortText
+        reference: *zoneShortText
+    ZoneRecordMetadata:
+      allOf:
+        - $ref: "#/components/schemas/ContentRecordMetadata"
+        - type: object
+          required: [deleted_at]
+          properties:
+            deleted_at: *contentDeletedAt
+    ZoneCategory:
+      allOf:
+        - $ref: "#/components/schemas/ZoneRecordMetadata"
+        - type: object
+          required: [zone_id, name, recommended_outfits, critical, scenes, mood, reference]
+          properties:
+            zone_id: *zoneIdSchema
+            name: *zoneLabel
+            recommended_outfits: *zoneOutfits
+            critical: { $ref: "#/components/schemas/ZoneCritical" }
+            scenes:
+              type: array
+              maxItems: 50
+              items: { $ref: "#/components/schemas/ZoneScene" }
+            mood: *zoneShortText
+            reference: *zoneShortText
+    Zone:
+      allOf:
+        - $ref: "#/components/schemas/ZoneRecordMetadata"
+        - type: object
+          required: [zone_name, zone_group, recommended_outfits, items]
+          properties:
+            zone_name: *zoneLabel
+            zone_group: *zoneLabel
+            recommended_outfits: *zoneOutfits
+            items:
+              type: array
+              items: { $ref: "#/components/schemas/ZoneCategory" }
     DramaPageId:
       type: string
       minLength: 3
@@ -1369,6 +1512,10 @@ components:
                 - DRAMA_TRAILER_NOT_DELETED
                 - INVALID_ARTIST
                 - SONG_NOT_DELETED
+                - ZONE_IN_USE
+                - INVALID_ZONE
+                - ZONE_NOT_DELETED
+                - ZONE_CATEGORY_NOT_DELETED
                 - DUPLICATE_OPERATION
                 - INVALID_PROJECT
                 - INVALID_PEOPLE_ID
@@ -2377,6 +2524,213 @@ paths:
         "404": *contentError
         "409": *contentError
         "428": *contentError
+  /v1/zones:
+    get: &zoneListGet
+      tags: [Wondergate Zones]
+      summary: List zones with nested categories
+      description: /v1/zones and /v1/zones/th use the Thai catalog. /v1/zones/en uses the independent English catalog. IDs are scoped to the selected catalog.
+      parameters:
+        - &zonePageParam { $ref: "#/components/parameters/ZonePage" }
+        - &zoneLimitParam { $ref: "#/components/parameters/ZoneLimit" }
+        - &zoneGroupFilterParam { $ref: "#/components/parameters/ZoneGroupFilter" }
+        - &zoneIncludeDeletedParam { $ref: "#/components/parameters/ZoneIncludeDeleted" }
+      responses:
+        "200":
+          description: Zones ordered by numeric ID with nested categories ordered by numeric ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Zone" } }
+                  pagination: &zonePaginationRef { $ref: "#/components/schemas/ContentPagination" }
+        "400": &zoneError { $ref: "#/components/responses/Error" }
+        "401": *zoneError
+    post: &zoneCreateOp
+      tags: [Wondergate Zones]
+      summary: Create a zone in the selected catalog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZoneInput" }
+      responses:
+        "201":
+          description: Zone created. Location includes the selected language (th or en).
+          headers: &zoneCreatedHeaders
+            Location: { schema: { type: string } }
+            ETag: { schema: { type: string } }
+            X-Record-Version: { schema: { type: integer } }
+          content: *zoneResultBody
+        "400": *zoneError
+        "401": *zoneError
+  /v1/zones/th:
+    get: *zoneListGet
+    post: *zoneCreateOp
+  /v1/zones/en:
+    get: *zoneListGet
+    post: *zoneCreateOp
+  /v1/zones/categories:
+    get: &zoneCategoryListGet
+      tags: [Wondergate Zones]
+      summary: List zone categories in the selected catalog
+      parameters:
+        - *zonePageParam
+        - *zoneLimitParam
+        - &zoneIdFilterParam { $ref: "#/components/parameters/ZoneIdFilter" }
+        - *zoneIncludeDeletedParam
+      responses:
+        "200":
+          description: Zone categories ordered by numeric ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/ZoneCategory" } }
+                  pagination: *zonePaginationRef
+        "400": *zoneError
+        "401": *zoneError
+    post: &zoneCategoryCreateOp
+      tags: [Wondergate Zones]
+      summary: Create a zone category under an active zone
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZoneCategoryInput" }
+      responses:
+        "201":
+          description: Zone category created. Location includes the selected language (th or en).
+          headers: *zoneCreatedHeaders
+          content: *zoneCategoryResultBody
+        "400": *zoneError
+        "401": *zoneError
+        "409": *zoneError
+  /v1/zones/th/categories:
+    get: *zoneCategoryListGet
+    post: *zoneCategoryCreateOp
+  /v1/zones/en/categories:
+    get: *zoneCategoryListGet
+    post: *zoneCategoryCreateOp
+  /v1/zones/categories/{zone_category_id}:
+    parameters: &zoneCategoryIdParameters
+      - { $ref: "#/components/parameters/ZoneCategoryId" }
+    get: &zoneCategoryGetOp
+      tags: [Wondergate Zones]
+      summary: Read a zone category in the selected catalog
+      parameters: [*zoneIncludeDeletedParam]
+      responses:
+        "200": &zoneCategoryResponse { $ref: "#/components/responses/ZoneCategoryResult" }
+        "400": *zoneError
+        "401": *zoneError
+        "404": *zoneError
+    patch: &zoneCategoryPatchOp
+      tags: [Wondergate Zones]
+      summary: Update a zone category using its current version
+      description: zone_id is immutable.
+      parameters: &zoneWritePrecondition
+        - { $ref: "#/components/parameters/IfMatch" }
+        - { $ref: "#/components/parameters/VersionQuery" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZoneCategoryPatch" }
+      responses: &zoneCategoryWriteResponses
+        "200": *zoneCategoryResponse
+        "400": *zoneError
+        "401": *zoneError
+        "404": *zoneError
+        "409": *zoneError
+        "428": *zoneError
+    delete: &zoneCategoryDeleteOp
+      tags: [Wondergate Zones]
+      summary: Soft-delete a zone category using its current version
+      parameters: *zoneWritePrecondition
+      responses: *zoneCategoryWriteResponses
+  /v1/zones/th/categories/{zone_category_id}:
+    parameters: *zoneCategoryIdParameters
+    get: *zoneCategoryGetOp
+    patch: *zoneCategoryPatchOp
+    delete: *zoneCategoryDeleteOp
+  /v1/zones/en/categories/{zone_category_id}:
+    parameters: *zoneCategoryIdParameters
+    get: *zoneCategoryGetOp
+    patch: *zoneCategoryPatchOp
+    delete: *zoneCategoryDeleteOp
+  /v1/zones/categories/{zone_category_id}/restore:
+    parameters: *zoneCategoryIdParameters
+    post: &zoneCategoryRestoreOp
+      tags: [Wondergate Zones]
+      summary: Restore a deleted zone category under an active zone
+      parameters: *zoneWritePrecondition
+      responses: *zoneCategoryWriteResponses
+  /v1/zones/th/categories/{zone_category_id}/restore:
+    parameters: *zoneCategoryIdParameters
+    post: *zoneCategoryRestoreOp
+  /v1/zones/en/categories/{zone_category_id}/restore:
+    parameters: *zoneCategoryIdParameters
+    post: *zoneCategoryRestoreOp
+  /v1/zones/{zone_id}:
+    parameters: &zoneIdParameters
+      - { $ref: "#/components/parameters/ZoneId" }
+    get: &zoneGetOp
+      tags: [Wondergate Zones]
+      summary: Read a zone with nested categories
+      parameters: [*zoneIncludeDeletedParam]
+      responses:
+        "200": &zoneResponse { $ref: "#/components/responses/ZoneResult" }
+        "400": *zoneError
+        "401": *zoneError
+        "404": *zoneError
+    patch: &zonePatchOp
+      tags: [Wondergate Zones]
+      summary: Update a zone using its current version
+      parameters: *zoneWritePrecondition
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ZonePatch" }
+      responses: &zoneWriteResponses
+        "200": *zoneResponse
+        "400": *zoneError
+        "401": *zoneError
+        "404": *zoneError
+        "409": *zoneError
+        "428": *zoneError
+    delete: &zoneDeleteOp
+      tags: [Wondergate Zones]
+      summary: Soft-delete a zone using its current version
+      description: Returns ZONE_IN_USE while active zone categories reference this zone.
+      parameters: *zoneWritePrecondition
+      responses: *zoneWriteResponses
+  /v1/zones/th/{zone_id}:
+    parameters: *zoneIdParameters
+    get: *zoneGetOp
+    patch: *zonePatchOp
+    delete: *zoneDeleteOp
+  /v1/zones/en/{zone_id}:
+    parameters: *zoneIdParameters
+    get: *zoneGetOp
+    patch: *zonePatchOp
+    delete: *zoneDeleteOp
+  /v1/zones/{zone_id}/restore:
+    parameters: *zoneIdParameters
+    post: &zoneRestoreOp
+      tags: [Wondergate Zones]
+      summary: Restore a deleted zone using its current version
+      parameters: *zoneWritePrecondition
+      responses: *zoneWriteResponses
+  /v1/zones/th/{zone_id}/restore:
+    parameters: *zoneIdParameters
+    post: *zoneRestoreOp
+  /v1/zones/en/{zone_id}/restore:
+    parameters: *zoneIdParameters
+    post: *zoneRestoreOp
   /v1/build_webp/start:
     post: &webpStart
       tags: [Drama Trailers]

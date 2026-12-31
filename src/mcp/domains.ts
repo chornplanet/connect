@@ -1,10 +1,10 @@
 export type McpProduct = "connect" | "wondergate";
-export type McpDomain = "legacy" | "people" | "music" | "drama" | "content";
+export type McpDomain = "legacy" | "people" | "music" | "drama" | "content" | "zones";
 export type McpSubdomain = "trailers" | "contents" | null;
-export type McpToolGroup = "people" | "songs" | "drama_trailers" | "drama_contents" | "drama_pages" | "content";
+export type McpToolGroup = "people" | "songs" | "drama_trailers" | "drama_contents" | "drama_pages" | "content" | "zones";
 
-export type WondergateCapabilityDomain = "people" | "music" | "songs" | "drama" | "connect" | "content";
-export type CapabilityScope = "people" | "songs" | "drama" | "drama_trailers" | "drama_contents" | "connect" | "content";
+export type WondergateCapabilityDomain = "people" | "music" | "songs" | "drama" | "connect" | "content" | "zones";
+export type CapabilityScope = "people" | "songs" | "drama" | "drama_trailers" | "drama_contents" | "connect" | "content" | "zones";
 
 export const MAX_DOMAIN_TOOLS = 28;
 
@@ -88,6 +88,12 @@ export const mcpEndpoints = {
     name: "chorn-planet-wondergate-content",
     selection: { groups: ["content"] },
     scope: "content", capabilityDomains: ["content"], maxTools: MAX_DOMAIN_TOOLS,
+  },
+  "/wondergate/zones": {
+    path: "/wondergate/zones", product: "wondergate", domain: "zones", subdomain: null,
+    name: "chorn-planet-wondergate-zones",
+    selection: { groups: ["zones"] },
+    scope: "zones", capabilityDomains: ["zones"], maxTools: MAX_DOMAIN_TOOLS,
   },
 } as const satisfies Record<string, McpEndpointDefinition>;
 

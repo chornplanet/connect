@@ -1,8 +1,8 @@
 # Chorn Planet Connect
 
-Cloudflare Worker for Chorn Planet People, Songs, Drama Pages, Drama Trailers, and Drama Contents.
+Cloudflare Worker for Chorn Planet People, Songs, Wondergate Content, Wondergate Zones, Drama Pages, Drama Trailers, and Drama Contents.
 
-D1 is the source of truth for People, Songs, Drama Trailers, and the Drama Pages registry.
+D1 is the source of truth for People, Songs, the Wondergate Content plan, Wondergate Zones, Drama Trailers, and the Drama Pages registry.
 R2 is the source of truth for Drama Page and Drama Contents JSON. Applications
 use REST and AI clients use domain-specific MCP endpoints under Chorn Planet
 Wondergate (Phase 1) and, during migration, legacy Connect; all use the same
@@ -72,6 +72,7 @@ validation and business services.
 | Chorn Planet Wondergate — Drama | `https://connect.chornplanet.com/wondergate/drama` | 24 | 16 |
 | Chorn Planet Wondergate — Music | `https://connect.chornplanet.com/wondergate/music` | 11 | 7 |
 | Chorn Planet Wondergate — Content | `https://connect.chornplanet.com/wondergate/content` | 19 | 8 |
+| Chorn Planet Wondergate — Zones | `https://connect.chornplanet.com/wondergate/zones` | 13 | 5 |
 | Chorn Planet People (legacy) | `https://connect.chornplanet.com/mcp/people` | 10 | 7 |
 | Chorn Planet Music (legacy) | `https://connect.chornplanet.com/mcp/music` | 10 | 6 |
 | Chorn Planet Drama (legacy) | `https://connect.chornplanet.com/mcp/drama` | 19 | 11 |
@@ -86,10 +87,11 @@ requires its own direct MCP and ChatGPT verification. Wondergate has no
 `/wondergate` aggregate endpoint, wildcard route, alias, or redirect. Each
 endpoint may register at most 28 tools including `get_connect_capabilities`;
 target catalog counts are People 10, Music 11, Drama 24, Drama Trailers 10,
-Drama Contents 10, and Content 19. The distinct server identities are
+Drama Contents 10, Content 19, and Zones 13. The distinct server identities are
 `chorn-planet-wondergate-people`, `chorn-planet-wondergate-music`,
 `chorn-planet-wondergate-drama`, `chorn-planet-wondergate-drama-trailers`,
-`chorn-planet-wondergate-drama-contents`, and `chorn-planet-wondergate-content`.
+`chorn-planet-wondergate-drama-contents`, `chorn-planet-wondergate-content`,
+and `chorn-planet-wondergate-zones`.
 
 People manages the [People registry](#people-tools), Music manages the [Songs
 catalog](#songs), and Drama manages present-world [Drama Trailers](#drama-trailers)
@@ -101,6 +103,8 @@ three read-only [Drama Page tools](#drama-pages), `get_person`, and `get_song`.
 The People and Songs lookups let callers verify cast and soundtrack references
 on the same connection. Wondergate Music includes `get_person` to verify a song's artist.
 [Wondergate Content](#wondergate-content) manages the weekly editorial plan.
+[Wondergate Zones](#wondergate-zones) manages the Thai zone catalog and its
+nested zone categories.
 
 Dedicated endpoints have a permanent 28-tool limit, including discovery, to
 reduce tool context overhead and keep unrelated operations out of integrations.
@@ -276,8 +280,8 @@ and MCP readers.
    GitHub account ID.
 2. After deployment approval, create a dedicated Workers KV namespace for
    `OAUTH_KV` and put its ID in `wrangler.jsonc`. Attach `connect.chornplanet.com`
-   to `d1-sqlite`. Keep the previous domain until clients are verified on the
-   new hostname and its removal is approved.
+   to `chornplanet-connect`. The `chornplanet-data-api` Worker calls the
+   `DramaPublication` entrypoint through its `CONNECT_DRAMA` service binding.
 3. Set Workers Secrets `WONDERGATE_GITHUB_CLIENT_ID`,
    `WONDERGATE_GITHUB_CLIENT_SECRET`, `GITHUB_CLIENT_ID`,
    `GITHUB_CLIENT_SECRET`, and `MCP_GITHUB_ADMINS`. The legacy pairs are
@@ -705,6 +709,58 @@ see the seven read tools and capability discovery; OAuth writes require both
 For approved rollout, verify the seed locally, record a D1 recovery bookmark,
 apply the additive migration before deploying the Worker, then verify
 authenticated REST reads, direct MCP discovery, and the ChatGPT connection.
+
+## Wondergate Zones
+
+D1 is the source of truth for Thai and English Wondergate Zones and categories.
+Migration `0032_zones.sql` seeds Thai, and `0033_zones_en.sql` seeds English.
+Each catalog starts with zone IDs 1–39 and category IDs 1–195, using matching
+parent IDs. IDs are scoped to each catalog; subsequent creates, versions,
+deletes, and restores are independent.
+
+Use `/v1/zones` or `/v1/zones/th` for the same Thai catalog, and `/v1/zones/en`
+for English. Lists use `page` and `limit` (default 25, maximum 100) and return
+`{ data, pagination }`. Single records return `{ data }`. Create responses
+include the language in `Location`, even when using the unprefixed Thai alias.
+
+| Collection | Item key | Filters |
+| --- | --- | --- |
+| `/v1/zones/{language}` | `/{zone_id}` | `zone_group`, `include_deleted` |
+| `/v1/zones/{language}/categories` | `/categories/{zone_category_id}` | `zone_id`, `include_deleted` |
+
+- Zone fields are `zone_name`, `zone_group`, and `recommended_outfits`.
+  A zone ID is an immutable auto-increment integer. Zone responses include
+  nested `items` containing their zone categories, ordered by numeric ID.
+- Zone categories have immutable numeric IDs, immutable `zone_id`,
+  `name`, `recommended_outfits`, `critical` (`{ "tiktok_shorts": string }`),
+  non-empty `scenes` array, `mood`, and `reference`. A category can be created
+  or restored only while its parent zone is active in the same language (`INVALID_ZONE`).
+
+Use `POST` on a collection to create and `GET`, `PATCH`, or `DELETE` on an item
+to read, update, or delete it. `PATCH`, `DELETE`, and `POST .../restore` require
+the latest `If-Match` version or `version` query parameter. Both catalogs use
+soft deletes. Read deleted records with `include_deleted=true` and restore
+them at the item's `/restore` path; restoring an active record returns
+`ZONE_NOT_DELETED` or `ZONE_CATEGORY_NOT_DELETED`. A zone cannot be deleted
+while it has active categories (`ZONE_IN_USE`). Deleted zone responses include
+their deleted categories; category writes require an active parent zone.
+
+REST uses the existing Bearer API token. MCP uses `/wondergate/zones` with the
+server identity `chorn-planet-wondergate-zones`, its exact OAuth resource, and
+the existing Wondergate `people:read` / `people:write` scopes. Use `tools/list`
+and `get_connect_capabilities({ "domain": "zones" })` to discover the catalog:
+`list_zones`, `get_zone`, `list_zone_categories`, `get_zone_category`,
+`create_zone`, `update_zone`, `delete_zone`, `restore_zone`,
+`create_zone_category`, `update_zone_category`, `delete_zone_category`,
+`restore_zone_category`, and `get_connect_capabilities` (13 tools total).
+Read-only keys see the four read tools plus capability discovery.
+All zone and category tools accept an optional top-level `language` of `th`
+or `en`. Omitting it uses Thai.
+
+For approved rollout, verify the seed locally, record a D1 recovery bookmark,
+apply the additive migration before deploying the Worker, then verify
+authenticated REST reads and writes, direct MCP discovery, and the ChatGPT
+connection.
 
 ## Drama Trailers
 
