@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
-import zoneFixture from "../json/zone.th.json";
 import {
   zoneCategoryPage, zoneCategoryResult, zonePage, zoneResult,
 } from "../src/schemas/zone.schema";
@@ -28,8 +27,8 @@ async function error(response: Response, status: number, code: string) {
   expect(await response.json()).toMatchObject({ error: { code } });
 }
 
-describe("Wondergate Zones migration and template data", () => {
-  it("creates the zones tables and seeds the refactored Thai fixture", async () => {
+describe("Wondergate Zones migrations", () => {
+  it("preserves the Thai schema and seeds English with matching IDs and parents", async () => {
     const tables = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('zones', 'zone_categories') ORDER BY name",
     ).all<{ name: string }>();
@@ -75,20 +74,14 @@ describe("Wondergate Zones migration and template data", () => {
     ]);
     expect((await env.DB.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
 
-    const zones = (await env.DB.prepare(
-      "SELECT id, zone_name, zone_group, recommended_outfits FROM zones ORDER BY id",
-    ).all<Record<string, unknown>>()).results;
-    const categories = (await env.DB.prepare(
-      "SELECT id, zone_id, name, recommended_outfits, critical, scenes, mood, reference FROM zone_categories ORDER BY id",
-    ).all<Record<string, unknown>>()).results;
-    const reconstructed = zones.map((zone) => ({
-      ...zone,
-      items: categories.filter((category) => category.zone_id === zone.id).map((category) => {
-        const { zone_id: _zoneId, critical, scenes, ...item } = category;
-        return { ...item, critical: JSON.parse(String(critical)), scenes: JSON.parse(String(scenes)) };
-      }),
-    }));
-    expect(reconstructed).toEqual(zoneFixture);
+    const [thaiZones, englishZones, thaiCategories, englishCategories] = await env.DB.batch([
+      env.DB.prepare("SELECT id FROM zones ORDER BY id"),
+      env.DB.prepare("SELECT id FROM zones_en ORDER BY id"),
+      env.DB.prepare("SELECT id, zone_id FROM zone_categories ORDER BY id"),
+      env.DB.prepare("SELECT id, zone_id FROM zone_categories_en ORDER BY id"),
+    ]);
+    expect(englishZones.results).toEqual(thaiZones.results);
+    expect(englishCategories.results).toEqual(thaiCategories.results);
   });
 });
 
@@ -128,7 +121,8 @@ describe("Wondergate Zones REST", () => {
     expect(second.data).toHaveLength(14);
 
     const group = "ธรรมชาติและท่องเที่ยว";
-    const expectedGroupTotal = zoneFixture.filter((zone) => zone.zone_group === group).length;
+    const expectedGroupTotal = all.data.filter((zone) => zone.zone_group === group).length;
+    expect(expectedGroupTotal).toBeGreaterThan(0);
     const grouped = await read(`?zone_group=${encodeURIComponent(group)}&limit=100`, zonePage);
     expect(grouped.pagination.total).toBe(expectedGroupTotal);
     expect(grouped.data.every((zone) => zone.zone_group === group)).toBe(true);
@@ -149,14 +143,61 @@ describe("Wondergate Zones REST", () => {
     expect(allCategories.pagination).toEqual({ page: 2, limit: 100, total: 195, total_pages: 2 });
     expect(allCategories.data).toHaveLength(95);
 
-    await error(await api(`${root}/en`), 404, "NOT_FOUND");
-    await error(await api(`${root}/en/1`), 404, "NOT_FOUND");
-    await error(await api(`${root}/en/categories`), 404, "NOT_FOUND");
+    await error(await api(`${root}/th/en`), 404, "NOT_FOUND");
     await error(await api(`${root}?page=0`), 400, "VALIDATION_ERROR");
     await error(await api(`${root}/not-a-number`), 400, "VALIDATION_ERROR");
     await error(await api(`${root}/categories/not-a-number`), 400, "VALIDATION_ERROR");
     await error(await api(`${root}/9999`), 404, "NOT_FOUND");
     await error(await api(`${root}/categories/9999`), 404, "NOT_FOUND");
+  });
+
+  it("serves English zones and categories with the same pagination and filters", async () => {
+    expect((await api(`${root}/en`, {}, null)).status).toBe(401);
+    const all = await read("/en?limit=100", zonePage);
+    expect(all.pagination).toEqual({ page: 1, limit: 100, total: 39, total_pages: 1 });
+    const first = (await read("/en/1", zoneResult)).data;
+    expect(first).toEqual(all.data[0]);
+    expect(first).toMatchObject({ id: 1, zone_name: "Mountains and Valleys", zone_group: "Nature and Travel" });
+    const grouped = await read("/en?zone_group=Nature%20and%20Travel&limit=100", zonePage);
+    expect(grouped.data).toEqual(all.data.filter(({ zone_group }) => zone_group === "Nature and Travel"));
+    const categories = await read("/en/categories?zone_id=1", zoneCategoryPage);
+    expect(categories.data).toEqual(first.items);
+    const category = (await read("/en/categories/1", zoneCategoryResult)).data;
+    expect(category).toEqual(first.items[0]);
+    expect(category).toMatchObject({
+      id: 1, zone_id: 1, name: "Hillside Cabins (A Cozy Mountain Retreat)", version: 1,
+    });
+  });
+
+  it("keeps English writes and parent checks isolated from Thai", async () => {
+    const thaiZone = await read("/1", zoneResult);
+    const thaiCategory = await read("/categories/1", zoneCategoryResult);
+    const zoneInput = { zone_name: "English test", zone_group: "Test", recommended_outfits: "Casual wear" };
+    const createdZone = await write("/en", "POST", zoneInput);
+    expect(createdZone.status).toBe(201);
+    const englishId = zoneResult.parse(await createdZone.json()).data.id;
+    expect(englishId).toBe(40);
+    expect(createdZone.headers.get("Location")).toBe(`${root}/en/40`);
+    await error(await api(`${root}/40`), 404, "NOT_FOUND");
+    const categoryInput = {
+      zone_id: englishId, name: "English category", recommended_outfits: "Casual wear",
+      critical: { tiktok_shorts: "Panorama view" }, scenes: ["A test scene"], mood: "#Test", reference: "#Reference",
+    };
+    await error(await write("/categories", "POST", categoryInput), 400, "INVALID_ZONE");
+    const createdCategory = await write("/en/categories", "POST", categoryInput);
+    expect(createdCategory.status).toBe(201);
+    expect(createdCategory.headers.get("Location")).toBe(`${root}/en/categories/196`);
+    await error(await write("/en/40", "DELETE", undefined, 1), 409, "ZONE_IN_USE");
+    expect((await write("/en/categories/196", "DELETE", undefined, 1)).status).toBe(200);
+    expect((await write("/en/40", "DELETE", undefined, 1)).status).toBe(200);
+    await error(await write("/en/categories/196/restore", "POST", undefined, 2), 400, "INVALID_ZONE");
+    expect((await write("/en/40/restore", "POST", undefined, 2)).status).toBe(200);
+    expect((await write("/en/categories/196/restore", "POST", undefined, 2)).status).toBe(200);
+    expect((await write("/en/1", "PATCH", { zone_name: "English update" }, 1)).status).toBe(200);
+    expect((await write("/en/categories/1", "PATCH", { mood: "#EnglishUpdate" }, 1)).status).toBe(200);
+    expect(await read("/1", zoneResult)).toEqual(thaiZone);
+    expect(await read("/categories/1", zoneCategoryResult)).toEqual(thaiCategory);
+    await error(await api(`${root}/40`), 404, "NOT_FOUND");
   });
 
   it("writes zones and categories with versions, soft deletes, and parent guards", async () => {

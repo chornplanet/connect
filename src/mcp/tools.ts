@@ -52,7 +52,7 @@ import {
 } from "../schemas/song.schema";
 import {
   zoneCategoryInput, zoneCategoryMcpList, zoneCategoryPage, zoneCategoryPatch, zoneCategoryResult,
-  zoneInput, zoneMcpList, zonePage, zonePatch, zoneResult,
+  defaultZoneLanguage, zoneInput, zoneLanguage, zoneMcpList, zonePage, zonePatch, zoneResult,
 } from "../schemas/zone.schema";
 import {
   checkDuplicatePerson,
@@ -426,56 +426,58 @@ export function canonicalTools(env: AppEnv): CanonicalTool[] {
 
   const zoneIdInput = z.number().int().positive();
   const zoneCategoryIdInput = z.number().int().positive();
-  zone("list_zones", "List Thai zones with their nested zone categories, optionally filtered by zone_group.",
-    zoneMcpList, (query) => listZones(db, query), false, zonePage);
+  const zoneCatalog = { language: zoneLanguage.default(defaultZoneLanguage) };
+  zone("list_zones", "List zones with their nested zone categories, optionally filtered by zone_group.",
+    zoneMcpList.extend(zoneCatalog), ({ language, ...query }) => listZones(db, query, language), false, zonePage);
   zone("get_zone", "Read a zone and its nested zone categories by numeric ID.",
-    z.strictObject({ zone_id: zoneIdInput, include_deleted: optionalFlag }),
-    async ({ zone_id, include_deleted }) => ({ data: await getZone(db, { zone_id }, include_deleted) }),
+    z.strictObject({ zone_id: zoneIdInput, include_deleted: optionalFlag, ...zoneCatalog }),
+    async ({ zone_id, include_deleted, language }) => ({ data: await getZone(db, { zone_id }, include_deleted, language) }),
     false, zoneResult);
-  zone("list_zone_categories", "List Thai zone categories, optionally filtered by zone_id.",
-    zoneCategoryMcpList, (query) => listZoneCategories(db, query), false, zoneCategoryPage);
+  zone("list_zone_categories", "List zone categories, optionally filtered by zone_id.",
+    zoneCategoryMcpList.extend(zoneCatalog), ({ language, ...query }) => listZoneCategories(db, query, language),
+    false, zoneCategoryPage);
   zone("get_zone_category", "Read a zone category by numeric ID.",
-    z.strictObject({ zone_category_id: zoneCategoryIdInput, include_deleted: optionalFlag }),
-    async ({ zone_category_id, include_deleted }) => ({
-      data: await getZoneCategory(db, { zone_category_id }, include_deleted),
+    z.strictObject({ zone_category_id: zoneCategoryIdInput, include_deleted: optionalFlag, ...zoneCatalog }),
+    async ({ zone_category_id, include_deleted, language }) => ({
+      data: await getZoneCategory(db, { zone_category_id }, include_deleted, language),
     }), false, zoneCategoryResult);
 
-  zone("create_zone", "Create a Thai zone. D1 assigns its numeric ID.",
-    z.strictObject({ zone: zoneInput }), async ({ zone: input }) => ({
-      data: await createZone(db, input),
+  zone("create_zone", "Create a zone in the selected catalog. D1 assigns its numeric ID.",
+    z.strictObject({ zone: zoneInput, ...zoneCatalog }), async ({ zone: input, language }) => ({
+      data: await createZone(db, input, language),
     }), true, zoneResult);
   zone("update_zone", "Update a zone using its current version.",
-    z.strictObject({ zone_id: zoneIdInput, version, patch: zonePatch }),
-    async ({ zone_id, version, patch }) => ({
-      data: await changeZone(db, { zone_id }, version, { operation: "update", patch }),
+    z.strictObject({ zone_id: zoneIdInput, version, patch: zonePatch, ...zoneCatalog }),
+    async ({ zone_id, version, patch, language }) => ({
+      data: await changeZone(db, { zone_id }, version, { operation: "update", patch }, language),
     }), true, zoneResult);
   zone("delete_zone", "Soft-delete a zone using its current version after removing active categories.",
-    z.strictObject({ zone_id: zoneIdInput, version }), async ({ zone_id, version }) => ({
-      data: await changeZone(db, { zone_id }, version, { operation: "delete" }),
+    z.strictObject({ zone_id: zoneIdInput, version, ...zoneCatalog }), async ({ zone_id, version, language }) => ({
+      data: await changeZone(db, { zone_id }, version, { operation: "delete" }, language),
     }), true, zoneResult);
   zone("restore_zone", "Restore a deleted zone using its current version.",
-    z.strictObject({ zone_id: zoneIdInput, version }), async ({ zone_id, version }) => ({
-      data: await changeZone(db, { zone_id }, version, { operation: "restore" }),
+    z.strictObject({ zone_id: zoneIdInput, version, ...zoneCatalog }), async ({ zone_id, version, language }) => ({
+      data: await changeZone(db, { zone_id }, version, { operation: "restore" }, language),
     }), true, zoneResult);
 
   zone("create_zone_category", "Create a zone category under an active zone. D1 assigns its numeric ID.",
-    z.strictObject({ zone_category: zoneCategoryInput }), async ({ zone_category }) => ({
-      data: await createZoneCategory(db, zone_category),
+    z.strictObject({ zone_category: zoneCategoryInput, ...zoneCatalog }), async ({ zone_category, language }) => ({
+      data: await createZoneCategory(db, zone_category, language),
     }), true, zoneCategoryResult);
   zone("update_zone_category", "Update a zone category using its current version. zone_id is immutable.",
-    z.strictObject({ zone_category_id: zoneCategoryIdInput, version, patch: zoneCategoryPatch }),
-    async ({ zone_category_id, version, patch }) => ({
-      data: await changeZoneCategory(db, { zone_category_id }, version, { operation: "update", patch }),
+    z.strictObject({ zone_category_id: zoneCategoryIdInput, version, patch: zoneCategoryPatch, ...zoneCatalog }),
+    async ({ zone_category_id, version, patch, language }) => ({
+      data: await changeZoneCategory(db, { zone_category_id }, version, { operation: "update", patch }, language),
     }), true, zoneCategoryResult);
   zone("delete_zone_category", "Soft-delete a zone category using its current version.",
-    z.strictObject({ zone_category_id: zoneCategoryIdInput, version }),
-    async ({ zone_category_id, version }) => ({
-      data: await changeZoneCategory(db, { zone_category_id }, version, { operation: "delete" }),
+    z.strictObject({ zone_category_id: zoneCategoryIdInput, version, ...zoneCatalog }),
+    async ({ zone_category_id, version, language }) => ({
+      data: await changeZoneCategory(db, { zone_category_id }, version, { operation: "delete" }, language),
     }), true, zoneCategoryResult);
   zone("restore_zone_category", "Restore a deleted zone category using its current version. The parent zone must be active.",
-    z.strictObject({ zone_category_id: zoneCategoryIdInput, version }),
-    async ({ zone_category_id, version }) => ({
-      data: await changeZoneCategory(db, { zone_category_id }, version, { operation: "restore" }),
+    z.strictObject({ zone_category_id: zoneCategoryIdInput, version, ...zoneCatalog }),
+    async ({ zone_category_id, version, language }) => ({
+      data: await changeZoneCategory(db, { zone_category_id }, version, { operation: "restore" }, language),
     }), true, zoneCategoryResult);
 
   return tools;

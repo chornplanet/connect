@@ -712,35 +712,33 @@ authenticated REST reads, direct MCP discovery, and the ChatGPT connection.
 
 ## Wondergate Zones
 
-D1 is the source of truth for Thai Wondergate Zones and their categories;
-repository JSON is not read at runtime. The checked-in `json/zone.th.json` is
-the refactored seed template. Migration `0032_zones.sql` seeds 39 zones
-(`zones.id` 1–39) and 195 zone categories (`zone_categories.id` 1–195) in
-ascending zone and item order. The legacy `zone_no` field and string IDs were
-removed; Thai values are stored directly in `zone_name`, `name`, `mood`, and
-`reference`, while `critical` and `scenes` remain JSON.
+D1 is the source of truth for Thai and English Wondergate Zones and categories.
+Migration `0032_zones.sql` seeds Thai, and `0033_zones_en.sql` seeds English.
+Each catalog starts with zone IDs 1–39 and category IDs 1–195, using matching
+parent IDs. IDs are scoped to each catalog; subsequent creates, versions,
+deletes, and restores are independent.
 
-Use `/v1/zones` or `/v1/zones/th`; both paths return and mutate the same Thai
-catalog. Thai is the default language, and `/v1/zones/en` and its descendants
-do not exist yet. Lists use `page` and `limit` (default 25, maximum 100) and
-return `{ data, pagination }`. Single records return `{ data }`.
+Use `/v1/zones` or `/v1/zones/th` for the same Thai catalog, and `/v1/zones/en`
+for English. Lists use `page` and `limit` (default 25, maximum 100) and return
+`{ data, pagination }`. Single records return `{ data }`. Create responses
+include the language in `Location`, even when using the unprefixed Thai alias.
 
 | Collection | Item key | Filters |
 | --- | --- | --- |
-| `/v1/zones` (alias `/v1/zones/th`) | `/{zone_id}` | `zone_group`, `include_deleted` |
-| `/v1/zones/categories` (alias `/v1/zones/th/categories`) | `/categories/{zone_category_id}` | `zone_id`, `include_deleted` |
+| `/v1/zones/{language}` | `/{zone_id}` | `zone_group`, `include_deleted` |
+| `/v1/zones/{language}/categories` | `/categories/{zone_category_id}` | `zone_id`, `include_deleted` |
 
 - Zone fields are `zone_name`, `zone_group`, and `recommended_outfits`.
-  `zones.id` is an immutable auto-increment integer. Zone responses include
+  A zone ID is an immutable auto-increment integer. Zone responses include
   nested `items` containing their zone categories, ordered by numeric ID.
 - Zone categories have immutable numeric IDs, immutable `zone_id`,
   `name`, `recommended_outfits`, `critical` (`{ "tiktok_shorts": string }`),
   non-empty `scenes` array, `mood`, and `reference`. A category can be created
-  or restored only while its parent zone is active (`INVALID_ZONE`).
+  or restored only while its parent zone is active in the same language (`INVALID_ZONE`).
 
 Use `POST` on a collection to create and `GET`, `PATCH`, or `DELETE` on an item
 to read, update, or delete it. `PATCH`, `DELETE`, and `POST .../restore` require
-the latest `If-Match` version or `version` query parameter. Both tables use
+the latest `If-Match` version or `version` query parameter. Both catalogs use
 soft deletes. Read deleted records with `include_deleted=true` and restore
 them at the item's `/restore` path; restoring an active record returns
 `ZONE_NOT_DELETED` or `ZONE_CATEGORY_NOT_DELETED`. A zone cannot be deleted
@@ -756,6 +754,8 @@ and `get_connect_capabilities({ "domain": "zones" })` to discover the catalog:
 `create_zone_category`, `update_zone_category`, `delete_zone_category`,
 `restore_zone_category`, and `get_connect_capabilities` (13 tools total).
 Read-only keys see the four read tools plus capability discovery.
+All zone and category tools accept an optional top-level `language` of `th`
+or `en`. Omitting it uses Thai.
 
 For approved rollout, verify the seed locally, record a D1 recovery bookmark,
 apply the additive migration before deploying the Worker, then verify

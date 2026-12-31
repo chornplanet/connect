@@ -8,6 +8,10 @@ const scene = z.string().trim().min(1).max(1000);
 const count = z.number().int().nonnegative();
 const version = z.number().int().positive();
 
+export const defaultZoneLanguage = "th";
+export const zoneLanguage = z.enum(["th", "en"]);
+export type ZoneLanguage = z.infer<typeof zoneLanguage>;
+
 export const zoneCritical = z.strictObject({
   tiktok_shorts: shortText,
 });

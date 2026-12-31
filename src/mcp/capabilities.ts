@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { dramaContentInput, dramaContentLanguage, dramaContentPatch } from "../schemas/drama-content.schema";
 import { dramaTrailerInput, dramaTrailerPatch } from "../schemas/drama-trailer.schema";
+import { defaultZoneLanguage, zoneLanguage } from "../schemas/zone.schema";
 import type { CapabilityScope, McpProduct } from "./domains";
 
 export const MCP_SERVER_VERSION = "3.0.0";
@@ -120,16 +121,16 @@ export function capabilityGuide(scope?: CapabilityScope | null) {
     } : {}),
     ...(zones ? {
       zones_contract: {
-        storage: "Cloudflare D1 stores zones and zone_categories. Migration 0032_zones.sql seeds 39 zones and 195 zone categories with Thai values.",
-        languages: ["th"],
-        default_language: "th",
-        routes: "REST /v1/zones and /v1/zones/th return and mutate the same Thai catalog. English routes are not available yet.",
-        identity: "zones.id and zone_categories.id are immutable auto-increment integers. zone_id in a category references an active zone and is immutable.",
+        storage: "Cloudflare D1 stores independent Thai and English catalogs, seeded with 39 zones and 195 categories each.",
+        languages: zoneLanguage.options,
+        default_language: defaultZoneLanguage,
+        routes: "REST /v1/zones is an alias of /v1/zones/th. Use /v1/zones/en for English. MCP zone tools accept an optional language (th or en).",
+        identity: "IDs are immutable auto-increment integers scoped to a language. Seed IDs match across languages; new records are independent. A category's immutable zone_id refers to a zone in its own language.",
         concurrency: "Read the current version before updates, deletes, or restores. REST accepts If-Match or version; MCP accepts version.",
         deletion: "Both tables use soft deletes. A zone cannot be deleted while it has active categories. Category writes and restores require an active zone.",
         examples: [
           { name: "get_zone", arguments: { zone_id: 1 } },
-          { name: "list_zone_categories", arguments: { zone_id: 1, limit: 5 } },
+          { name: "list_zone_categories", arguments: { zone_id: 1, limit: 5, language: "en" } },
         ],
       },
     } : {}),

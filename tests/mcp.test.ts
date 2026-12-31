@@ -1434,7 +1434,7 @@ describe("Wondergate Zones", () => {
       active_domain: "zones",
       max_tool_count: 28,
       registered_tool_count: 5,
-      zones_contract: { languages: ["th"], default_language: "th" },
+      zones_contract: { languages: ["th", "en"], default_language: "th" },
     });
     expect(capabilities.tools.map(({ name }: { name: string }) => name)).toEqual([
       "list_zones", "get_zone", "list_zone_categories", "get_zone_category", "get_connect_capabilities",
@@ -1452,6 +1452,28 @@ describe("Wondergate Zones", () => {
       .toEqual(await (await api("/v1/zones/categories?zone_id=1&limit=5")).json());
     expect((await invoke("get_zone_category", { zone_category_id: 1 }, dot)).structuredContent)
       .toEqual(await (await api("/v1/zones/categories/1")).json());
+
+    const english = { language: "en" };
+    expect((await invoke("list_zones", english, dot)).structuredContent)
+      .toEqual(await (await api("/v1/zones/en")).json());
+    expect((await invoke("get_zone", { ...english, zone_id: 1 }, readGrant.headers)).structuredContent)
+      .toEqual(await (await api("/v1/zones/en/1")).json());
+    expect((await invoke("list_zone_categories", { ...english, zone_id: 1 }, readGrant.headers)).structuredContent)
+      .toEqual(await (await api("/v1/zones/en/categories?zone_id=1")).json());
+    expect((await invoke("get_zone_category", { ...english, zone_category_id: 1 }, dot)).structuredContent)
+      .toEqual(await (await api("/v1/zones/en/categories/1")).json());
+    const invalidLanguage = await responseBody(await request("tools/call", {
+      name: "list_zones", arguments: { language: "fr" },
+    }, dot));
+    expect(invalidLanguage.error ?? invalidLanguage.result?.isError).toBeTruthy();
+
+    const englishUpdate = await invoke("update_zone", {
+      ...english, zone_id: 1, version: 1, patch: { zone_name: "Updated English zone" },
+    });
+    expect(englishUpdate.structuredContent.data).toMatchObject({ zone_name: "Updated English zone", version: 2 });
+    expect(englishUpdate.structuredContent).toEqual(await (await api("/v1/zones/en/1")).json());
+    expect((await invoke("get_zone", { zone_id: 1 }, dot)).structuredContent.data)
+      .toMatchObject({ zone_name: "หุบเขาและขุนเขา", version: 1 });
 
     const zoneInput = { zone_name: "โซนทดสอบ MCP", zone_group: "ทดสอบ", recommended_outfits: "ชุดลำลอง" };
     const create = { name: "create_zone", arguments: { zone: zoneInput } };
